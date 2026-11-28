@@ -582,6 +582,21 @@
       color: var(--muted);
       line-height: 1.55;
     }
+    .modal-preview-actions {
+      margin-top: 12px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+    }
+    .modal-google-status {
+      font-size: 0.82rem;
+      line-height: 1.35;
+      color: var(--muted);
+      min-height: 0;
+    }
+    .modal-google-status.ok { color: var(--success); font-weight: 600; }
+    .modal-google-status.warn { color: #b45309; font-weight: 600; }
     .source-box {
       background: #f8fafc;
       border: 1px solid #94a3b8;
@@ -884,6 +899,18 @@
     <div class="modal-body">
       <div class="modal-preview-wrap">
         <img id="modalCapImage" src="" alt="Powiększony kapsel" />
+        <div class="modal-preview-actions">
+          <button
+            type="button"
+            class="secondary"
+            onclick="searchCurrentModalCapInGoogle()"
+            style="padding:7px 12px; font-size:0.88rem; width:100%;"
+            title="Kopiuje obraz kapsla do schowka i otwiera Grafika Google (wklej Ctrl+V)"
+          >
+            🔍 Szukaj obrazem w Google
+          </button>
+          <div id="modalGoogleSearchStatus" class="modal-google-status"></div>
+        </div>
         <div class="modal-meta" id="modalCapMeta"></div>
       </div>
 
@@ -2671,6 +2698,11 @@
 
     renderModalColors();
     renderModalTags();
+    const googleStatusEl = document.getElementById('modalGoogleSearchStatus');
+    if (googleStatusEl) {
+      googleStatusEl.className = 'modal-google-status';
+      googleStatusEl.textContent = '';
+    }
     const fieldsScroll = document.getElementById('modalFieldsScroll');
     if (fieldsScroll) fieldsScroll.scrollTop = 0;
     document.getElementById('capModal').classList.add('open');
@@ -2735,6 +2767,87 @@
     openBlobInNewTab(backup.blob, fallbackMime);
     statusEl.classList.add('ok');
     statusEl.textContent = `Otwarto kopię obrazu "${backup.name}" w nowej karcie.`;
+  }
+
+  function convertImgElementToPngBlob(imgEl) {
+    return new Promise((resolve, reject) => {
+      if (!imgEl || !imgEl.naturalWidth || !imgEl.naturalHeight) {
+        reject(new Error("Obraz kapsla nie jest załadowany."));
+        return;
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = imgEl.naturalWidth;
+      canvas.height = imgEl.naturalHeight;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(imgEl, 0, 0);
+      canvas.toBlob((blob) => {
+        if (blob) {
+          resolve(blob);
+        } else {
+          reject(new Error("Nie udało się przekonwertować obrazu na PNG."));
+        }
+      }, 'image/png');
+    });
+  }
+
+  async function searchCurrentModalCapInGoogle() {
+    const imgEl = document.getElementById('modalCapImage');
+    const statusEl = document.getElementById('modalGoogleSearchStatus');
+    if (statusEl) {
+      statusEl.className = 'modal-google-status';
+      statusEl.textContent = '';
+    }
+
+    let copiedToClipboard = false;
+    const pngBlobPromise = convertImgElementToPngBlob(imgEl);
+
+    if (navigator.clipboard && typeof navigator.clipboard.write === 'function' && typeof ClipboardItem === 'function') {
+      try {
+        await navigator.clipboard.write([
+          new ClipboardItem({ 'image/png': pngBlobPromise })
+        ]);
+        copiedToClipboard = true;
+      } catch (_) {
+        copiedToClipboard = false;
+      }
+    }
+
+    if (!copiedToClipboard) {
+      try {
+        const pngBlob = await pngBlobPromise;
+        const url = URL.createObjectURL(pngBlob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `kapsel-${editingModalCapId || 'szukaj'}.png`;
+        a.style.display = 'none';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(url), 15000);
+      } catch (err) {
+        if (statusEl) {
+          statusEl.className = 'modal-google-status warn';
+          statusEl.textContent = err.message || 'Nie udało się przygotować obrazu.';
+        }
+        return;
+      }
+    }
+
+    const googleWin = window.open('https://images.google.com/', '_blank', 'noopener,noreferrer');
+    if (statusEl) {
+      if (!googleWin) {
+        statusEl.className = 'modal-google-status warn';
+        statusEl.textContent = copiedToClipboard
+          ? 'Obraz skopiowano do schowka, ale przeglądarka zablokowała nowe okno. Otwórz images.google.com i wciśnij Ctrl+V.'
+          : 'Pobrano plik PNG kapsla, ale przeglądarka zablokowała nowe okno. Otwórz images.google.com i wgraj plik.';
+      } else if (copiedToClipboard) {
+        statusEl.className = 'modal-google-status ok';
+        statusEl.textContent = 'Skopiowano obraz do schowka — w karcie Google wciśnij Ctrl+V (lub kliknij 📷 i wklej).';
+      } else {
+        statusEl.className = 'modal-google-status warn';
+        statusEl.textContent = 'Przeglądarka nie pozwoliła skopiować obrazu — pobrano PNG; wgraj go przez ikonę aparatu w Google.';
+      }
+    }
   }
 
   // ==========================================
