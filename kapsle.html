@@ -2509,6 +2509,19 @@
     return tags[0] || '\uffff';
   }
 
+  function capMatchesAnySelectedTag(cap, selectedTagSet) {
+    if (!selectedTagSet || selectedTagSet.size === 0) return true;
+    const capTags = new Set(
+      (cap.tags || [])
+        .map(t => String(t).trim().toLowerCase())
+        .filter(Boolean)
+    );
+    for (const tag of selectedTagSet) {
+      if (capTags.has(tag)) return true;
+    }
+    return false;
+  }
+
   function getCapTagCount(cap) {
     return new Set(
       (cap.tags || [])
@@ -2611,13 +2624,7 @@
     }
 
     if (activeTagFilters.size > 0) {
-      caps = caps.filter(c => {
-        const capTags = new Set((c.tags || []).map(t => t.toLowerCase()));
-        for (const requiredTag of activeTagFilters) {
-          if (!capTags.has(requiredTag)) return false;
-        }
-        return true;
-      });
+      caps = caps.filter(c => capMatchesAnySelectedTag(c, activeTagFilters));
     }
 
     if (query) {
@@ -4169,6 +4176,64 @@
       padding: 20px;
       text-align: center;
       border: 1px dashed var(--border);
+    }
+    .b-tag-filter-bar {
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+      border-radius: 9px;
+      padding: 8px 11px;
+    }
+    .b-tag-filter-bar.in-section {
+      margin-bottom: 8px;
+      background: #ffffff;
+    }
+    .b-tag-filter-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 6px;
+      font-size: 0.84rem;
+      font-weight: 700;
+      color: var(--muted);
+    }
+    .b-tag-cloud {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      max-height: 112px;
+      overflow-y: auto;
+      padding: 2px 0;
+    }
+    .b-tag-chip {
+      background: #f1f5f9;
+      border: 1px solid #94a3b8;
+      color: #1e293b;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      font-weight: 500;
+      cursor: pointer;
+      user-select: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      transition: all 0.1s;
+    }
+    .b-tag-chip:hover {
+      background: #e2e8f0;
+      border-color: #64748b;
+    }
+    .b-tag-chip.active {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #ffffff;
+      font-weight: 600;
+    }
+    .b-tag-chip .count {
+      font-size: 0.74rem;
+      opacity: 0.85;
     }`;
   }
 
@@ -4360,6 +4425,8 @@
   let boxesThumbSize = 68;
   let boxesShowLabels = true;
   let renamingBoxId = null;
+  let boxesAssignedTagFilters = new Set();
+  let boxesUnassignedTagFilters = new Set();
 
   function revokeBoxesWindowObjectUrls() {
     revokePopupObjectUrls(boxesWindowObjectUrls);
@@ -4377,8 +4444,13 @@
     syncPopupSelectionUi(popupDoc, 'boxesSelectedCount', '.b-assign-sel-btn', '+ Włóż zaznaczone');
   }
 
-  function filterCapsForBoxesView(caps, searchQuery, boxNameById, sortMode) {
+  function filterCapsForBoxesView(caps, searchQuery, boxNameById, sortMode, activeTagSet = null) {
     let filtered = caps;
+
+    if (activeTagSet && activeTagSet.size > 0) {
+      filtered = filtered.filter(c => capMatchesAnySelectedTag(c, activeTagSet));
+    }
+
     const q = (searchQuery || '').trim().toLowerCase();
     if (q) {
       filtered = filtered.filter(c => {
@@ -4393,6 +4465,85 @@
       });
     }
     return sortCapsList(filtered, sortMode, boxNameById);
+  }
+
+  function buildBoxesTagFilterBar(popupDoc, titleText, capsPool, activeFilterSet, extraClass = '') {
+    const tagCounts = new Map();
+    capsPool.forEach(cap => {
+      (cap.tags || []).forEach(tag => {
+        const clean = String(tag).trim().toLowerCase();
+        if (clean) {
+          tagCounts.set(clean, (tagCounts.get(clean) || 0) + 1);
+        }
+      });
+    });
+
+    for (const activeTag of [...activeFilterSet]) {
+      if (!tagCounts.has(activeTag)) {
+        activeFilterSet.delete(activeTag);
+      }
+    }
+
+    const bar = popupDoc.createElement('div');
+    bar.className = `b-tag-filter-bar${extraClass ? ` ${extraClass}` : ''}`;
+
+    const header = popupDoc.createElement('div');
+    header.className = 'b-tag-filter-header';
+
+    const titleSpan = popupDoc.createElement('span');
+    titleSpan.textContent = titleText;
+    header.appendChild(titleSpan);
+
+    if (activeFilterSet.size > 0) {
+      const clearBtn = popupDoc.createElement('button');
+      clearBtn.type = 'button';
+      clearBtn.className = 'c-btn c-btn-secondary';
+      clearBtn.style.padding = '3px 9px';
+      clearBtn.style.fontSize = '0.78rem';
+      clearBtn.textContent = `Wyczyść filtry (${activeFilterSet.size})`;
+      clearBtn.onclick = () => {
+        activeFilterSet.clear();
+        renderBoxesWindow();
+      };
+      header.appendChild(clearBtn);
+    }
+
+    bar.appendChild(header);
+
+    const cloud = popupDoc.createElement('div');
+    cloud.className = 'b-tag-cloud';
+
+    if (tagCounts.size === 0) {
+      const emptyMsg = popupDoc.createElement('span');
+      emptyMsg.style.fontSize = '0.82rem';
+      emptyMsg.style.color = 'var(--muted)';
+      emptyMsg.textContent = 'Brak przypisanych tagów w tej grupie.';
+      cloud.appendChild(emptyMsg);
+    } else {
+      const sortedTags = [...tagCounts.entries()].sort((a, b) => {
+        if (b[1] !== a[1]) return b[1] - a[1];
+        return a[0].localeCompare(b[0], 'pl');
+      });
+
+      sortedTags.forEach(([tag, count]) => {
+        const chip = popupDoc.createElement('span');
+        const isActive = activeFilterSet.has(tag);
+        chip.className = `b-tag-chip${isActive ? ' active' : ''}`;
+        chip.innerHTML = `${escapeHtml(tag)} <span class="count">(${count})</span>`;
+        chip.onclick = () => {
+          if (activeFilterSet.has(tag)) {
+            activeFilterSet.delete(tag);
+          } else {
+            activeFilterSet.add(tag);
+          }
+          renderBoxesWindow();
+        };
+        cloud.appendChild(chip);
+      });
+    }
+
+    bar.appendChild(cloud);
+    return bar;
   }
 
   async function createNewBoxFromInput(rawName) {
@@ -4516,6 +4667,9 @@
       setBoxesStatus(`Wszystkie zaznaczone kapsle są już w pudełku „${box.name}”.`);
     }
 
+    selectedCapIds.clear();
+    lastSelectedCapId = null;
+
     await renderCatalog({ skipBoxesSync: true });
     await renderBoxesWindow();
   }
@@ -4569,12 +4723,12 @@
     const sortSelectEl = document.getElementById('sortSelect');
     const sortMode = sortSelectEl ? sortSelectEl.value : 'updated_desc';
 
-    const assignedCapsCount = allCaps.filter(c => c.boxId != null && boxNameById.has(c.boxId)).length;
+    const assignedAllCaps = allCaps.filter(c => c.boxId != null && boxNameById.has(c.boxId));
     const unassignedAllCaps = allCaps.filter(c => c.boxId == null || !boxNameById.has(c.boxId));
 
     const summaryEl = popupDoc.getElementById('boxesSummaryStats');
     if (summaryEl) {
-      summaryEl.textContent = `Pudełka: ${allBoxes.length} • W pudełkach: ${assignedCapsCount} • Bez pudełka: ${unassignedAllCaps.length}`;
+      summaryEl.textContent = `Pudełka: ${allBoxes.length} • W pudełkach: ${assignedAllCaps.length} • Bez pudełka: ${unassignedAllCaps.length}`;
     }
 
     popupDoc.documentElement.style.setProperty('--thumb-size', `${boxesThumbSize}px`);
@@ -4592,14 +4746,27 @@
     };
 
     if (allBoxes.length === 0) {
+      boxesAssignedTagFilters.clear();
       const hintBox = popupDoc.createElement('div');
       hintBox.className = 'c-empty';
       hintBox.textContent = 'Brak zdefiniowanych pudełek. Wpisz nazwę powyżej i kliknij „+ Dodaj pudełko”.';
       container.appendChild(hintBox);
     } else {
+      // Osobny filtr tagów dla kapsli w pudełkach
+      container.appendChild(
+        buildBoxesTagFilterBar(
+          popupDoc,
+          '🏷️ Filtruj kapsle w pudełkach według tagów:',
+          assignedAllCaps,
+          boxesAssignedTagFilters
+        )
+      );
+
+      const hasAssignedFilter = Boolean(boxesSearchQuery.trim()) || boxesAssignedTagFilters.size > 0;
+
       allBoxes.forEach(box => {
         const boxRawCaps = allCaps.filter(c => c.boxId === box.id);
-        const boxCaps = filterCapsForBoxesView(boxRawCaps, boxesSearchQuery, boxNameById, sortMode);
+        const boxCaps = filterCapsForBoxesView(boxRawCaps, boxesSearchQuery, boxNameById, sortMode, boxesAssignedTagFilters);
 
         const sectionEl = popupDoc.createElement('section');
         sectionEl.className = 'c-section';
@@ -4660,7 +4827,7 @@
 
         const countBadge = popupDoc.createElement('span');
         countBadge.className = 'c-count-badge';
-        countBadge.textContent = boxesSearchQuery.trim() && boxCaps.length !== boxRawCaps.length
+        countBadge.textContent = hasAssignedFilter && boxCaps.length !== boxRawCaps.length
           ? `${boxCaps.length} / ${boxRawCaps.length}`
           : `${boxCaps.length}`;
         titleWrap.appendChild(countBadge);
@@ -4713,8 +4880,8 @@
         if (boxCaps.length === 0) {
           const emptyEl = popupDoc.createElement('div');
           emptyEl.className = 'c-section-empty';
-          emptyEl.textContent = boxesSearchQuery.trim()
-            ? 'Brak pasujących kapsli w tym pudełku.'
+          emptyEl.textContent = hasAssignedFilter
+            ? 'Brak pasujących kapsli w tym pudełku dla aktywnych filtrów.'
             : 'Pudełko jest puste — zaznacz kapsle i kliknij „+ Włóż zaznaczone”.';
           gridEl.appendChild(emptyEl);
         } else {
@@ -4740,8 +4907,24 @@
       });
     }
 
+    // Osobny filtr tagów dla kapsli poza pudełkami (musi wywołać się przed filtrowaniem, aby oczyścić nieaktualne tagi)
+    const unassignedTagBar = buildBoxesTagFilterBar(
+      popupDoc,
+      '🏷️ Filtruj kapsle bez pudełka według tagów:',
+      unassignedAllCaps,
+      boxesUnassignedTagFilters,
+      'in-section'
+    );
+    const hasUnassignedFilter = Boolean(boxesSearchQuery.trim()) || boxesUnassignedTagFilters.size > 0;
+
     // Sekcja kapsli nieprzypisanych do żadnego pudełka (stan domyślny)
-    const filteredUnassigned = filterCapsForBoxesView(unassignedAllCaps, boxesSearchQuery, boxNameById, sortMode);
+    const filteredUnassigned = filterCapsForBoxesView(
+      unassignedAllCaps,
+      boxesSearchQuery,
+      boxNameById,
+      sortMode,
+      boxesUnassignedTagFilters
+    );
     const unassignedSection = popupDoc.createElement('section');
     unassignedSection.className = 'c-section b-unassigned';
 
@@ -4755,7 +4938,7 @@
     unassignedTitle.textContent = '📂 Bez pudełka (nieprzypisane)';
     const unassignedBadge = popupDoc.createElement('span');
     unassignedBadge.className = 'c-count-badge';
-    unassignedBadge.textContent = boxesSearchQuery.trim() && filteredUnassigned.length !== unassignedAllCaps.length
+    unassignedBadge.textContent = hasUnassignedFilter && filteredUnassigned.length !== unassignedAllCaps.length
       ? `${filteredUnassigned.length} / ${unassignedAllCaps.length}`
       : `${filteredUnassigned.length}`;
     unassignedTitleWrap.appendChild(unassignedTitle);
@@ -4774,6 +4957,7 @@
     unassignedHeader.appendChild(unassignedTitleWrap);
     unassignedHeader.appendChild(unassignedActions);
     unassignedSection.appendChild(unassignedHeader);
+    unassignedSection.appendChild(unassignedTagBar);
 
     const unassignedGrid = popupDoc.createElement('div');
     unassignedGrid.className = 'c-grid';
@@ -4783,8 +4967,8 @@
       emptyUnassigned.className = 'c-section-empty';
       emptyUnassigned.textContent = allCaps.length === 0
         ? 'Brak kapsli w katalogu.'
-        : (boxesSearchQuery.trim()
-            ? 'Brak pasujących kapsli poza pudełkami.'
+        : (hasUnassignedFilter
+            ? 'Brak pasujących kapsli poza pudełkami dla aktywnych filtrów.'
             : 'Wszystkie kapsle zostały już przypisane do pudełek.');
       unassignedGrid.appendChild(emptyUnassigned);
     } else {
