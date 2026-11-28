@@ -507,33 +507,44 @@
       border-radius: 14px;
       max-width: 780px;
       width: 100%;
-      max-height: 90vh;
-      overflow-y: auto;
-      padding: 26px;
+      max-height: 92vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      padding: 22px 26px;
       box-shadow: 0 20px 45px rgba(0, 0, 0, 0.28);
     }
     .modal-dialog.wide {
       max-width: 920px;
     }
     .modal-header {
+      flex-shrink: 0;
       display: flex;
       justify-content: space-between;
       align-items: center;
-      margin-bottom: 20px;
-      padding-bottom: 14px;
+      margin-bottom: 16px;
+      padding-bottom: 12px;
       border-bottom: 1px solid #cbd5e1;
     }
     .modal-header h2 { margin: 0; font-size: 1.4rem; }
     .modal-body {
+      flex: 1;
+      min-height: 0;
       display: grid;
       grid-template-columns: 250px 1fr;
       gap: 24px;
-      align-items: start;
+      align-items: stretch;
+      overflow: hidden;
     }
-    @media (max-width: 640px) {
-      .modal-body { grid-template-columns: 1fr; justify-items: center; }
+    .modal-preview-wrap {
+      text-align: center;
+      flex-shrink: 0;
     }
-    .modal-preview-wrap { text-align: center; }
+    .modal-fields-scroll {
+      min-height: 0;
+      overflow-y: auto;
+      padding-right: 6px;
+    }
     .modal-preview-wrap img {
       width: 220px;
       height: 220px;
@@ -541,6 +552,29 @@
       border-radius: 50%;
       box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22);
       border: 4px solid #e2e8f0;
+    }
+    @media (max-width: 640px) {
+      .modal-backdrop { padding: 10px; }
+      .modal-dialog { max-height: 95vh; padding: 16px; }
+      .modal-body {
+        grid-template-columns: 1fr;
+        grid-template-rows: auto minmax(0, 1fr);
+        gap: 14px;
+        justify-items: center;
+      }
+      .modal-preview-wrap img {
+        width: 132px;
+        height: 132px;
+      }
+      .modal-fields-scroll {
+        width: 100%;
+      }
+    }
+    @media (max-height: 560px) and (min-width: 641px) {
+      .modal-preview-wrap img {
+        width: 150px;
+        height: 150px;
+      }
     }
     .modal-meta {
       margin-top: 14px;
@@ -572,9 +606,13 @@
 
     /* Lista kopii zapasowych obrazów źródłowych */
     .backup-list {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
       display: flex;
       flex-direction: column;
       gap: 12px;
+      padding-right: 4px;
     }
     .backup-item {
       display: grid;
@@ -632,11 +670,12 @@
       resize: vertical;
     }
     .modal-footer {
+      flex-shrink: 0;
       display: flex;
       justify-content: flex-end;
       gap: 10px;
-      margin-top: 20px;
-      padding-top: 16px;
+      margin-top: 16px;
+      padding-top: 14px;
       border-top: 1px solid #cbd5e1;
     }
   </style>
@@ -840,26 +879,11 @@
         <div class="modal-meta" id="modalCapMeta"></div>
       </div>
 
-      <div>
+      <div class="modal-fields-scroll" id="modalFieldsScroll">
         <div class="source-box">
-          <label for="modalSourcePathInput" style="display:block; font-weight:600; margin-bottom:6px;">
-            Ścieżka / nazwa obrazu źródłowego:
-          </label>
-          <input
-            type="text"
-            id="modalSourcePathInput"
-            placeholder="np. arkusz1.jpg lub D:\Kapsle\arkusz1.jpg"
-            style="width:100%;"
-          />
-          <div class="source-actions">
-            <button type="button" class="secondary" onclick="copyCurrentModalSourcePath()" style="padding:7px 12px; font-size:0.9rem;">
-              📋 Kopiuj ścieżkę
-            </button>
+          <div class="source-actions" style="margin-top:0;">
             <button type="button" class="primary" onclick="openCurrentModalBackedUpImage()" style="padding:7px 12px; font-size:0.9rem;">
               🖼️ Otwórz kopię obrazu
-            </button>
-            <button type="button" class="secondary" onclick="openCurrentModalSourceFile()" style="padding:7px 12px; font-size:0.9rem;">
-              📂 Sprawdź plik z dysku
             </button>
           </div>
           <div id="modalSourceStatus" class="source-status"></div>
@@ -1206,7 +1230,6 @@
   let modalDraftTags = [];
   let modalDraftColors = [];
   let modalPreviewObjectUrl = null;
-  let modalSourceHandle = null;
   let modalSourceImageId = null;
 
   // Stan interaktywnego edytora
@@ -2540,7 +2563,6 @@
     editingModalCapId = cap.id;
     modalDraftTags = [...(cap.tags || [])];
     modalDraftColors = getCapColors(cap);
-    modalSourceHandle = cap.sourceFileHandle || null;
     modalSourceImageId = cap.sourceImageId || null;
 
     const imgEl = document.getElementById('modalCapImage');
@@ -2562,19 +2584,15 @@
       <strong>Zmodyfikowano:</strong> ${escapeHtml(updatedStr)}
     `;
 
-    const pathInput = document.getElementById('modalSourcePathInput');
     const statusEl = document.getElementById('modalSourceStatus');
-    pathInput.value = cap.sourceImagePath || "";
     statusEl.className = 'source-status';
 
     const backupExists = modalSourceImageId != null && Boolean(await activeDb.sourceImages.get(modalSourceImageId));
     if (backupExists) {
       statusEl.classList.add('ok');
       statusEl.textContent = "Dostępna kopia zapasowa pełnego obrazu w bazie — kliknij „Otwórz kopię obrazu”.";
-    } else if (modalSourceHandle) {
-      statusEl.textContent = "Brak kopii w bazie, ale zapisano uchwyt pliku — kliknij „Sprawdź plik z dysku”.";
     } else {
-      statusEl.textContent = "Przeglądarka ukrywa pełną ścieżkę dysku (np. C:\\...) — możesz wkleić ją ręcznie powyżej.";
+      statusEl.textContent = "Ten kapsel nie ma przypisanej kopii zapasowej obrazu źródłowego.";
     }
 
     document.getElementById('modalNewColorInput').value = '';
@@ -2584,6 +2602,8 @@
 
     renderModalColors();
     renderModalTags();
+    const fieldsScroll = document.getElementById('modalFieldsScroll');
+    if (fieldsScroll) fieldsScroll.scrollTop = 0;
     document.getElementById('capModal').classList.add('open');
   }
 
@@ -2646,66 +2666,6 @@
     openBlobInNewTab(backup.blob, fallbackMime);
     statusEl.classList.add('ok');
     statusEl.textContent = `Otwarto kopię obrazu "${backup.name}" w nowej karcie.`;
-  }
-
-  async function copyCurrentModalSourcePath() {
-    const val = document.getElementById('modalSourcePathInput').value.trim();
-    const statusEl = document.getElementById('modalSourceStatus');
-    statusEl.className = 'source-status';
-
-    if (!val) {
-      statusEl.classList.add('missing');
-      statusEl.textContent = "Brak ścieżki do skopiowania.";
-      return;
-    }
-
-    try {
-      await navigator.clipboard.writeText(val);
-      statusEl.classList.add('ok');
-      statusEl.textContent = `Skopiowano do schowka: ${val}`;
-    } catch (err) {
-      statusEl.classList.add('missing');
-      statusEl.textContent = "Nie udało się skopiować ścieżki do schowka.";
-    }
-  }
-
-  async function openCurrentModalSourceFile() {
-    const statusEl = document.getElementById('modalSourceStatus');
-    statusEl.className = 'source-status';
-
-    if (!modalSourceHandle) {
-      statusEl.classList.add('missing');
-      statusEl.textContent = "Brak uchwytu pliku z dysku dla tego kapsla.";
-      return;
-    }
-
-    try {
-      if (typeof modalSourceHandle.queryPermission === 'function') {
-        let perm = await modalSourceHandle.queryPermission({ mode: 'read' });
-        if (perm !== 'granted' && typeof modalSourceHandle.requestPermission === 'function') {
-          perm = await modalSourceHandle.requestPermission({ mode: 'read' });
-        }
-        if (perm !== 'granted') {
-          statusEl.classList.add('missing');
-          statusEl.textContent = "Brak uprawnienia do odczytu pliku źródłowego.";
-          return;
-        }
-      }
-
-      const file = await modalSourceHandle.getFile();
-      if (!file) {
-        statusEl.classList.add('missing');
-        statusEl.textContent = "Plik źródłowy nie istnieje lub został usunięty.";
-        return;
-      }
-
-      openBlobInNewTab(file);
-      statusEl.classList.add('ok');
-      statusEl.textContent = `Plik istnieje (${file.name}) — otwarto w nowej karcie przeglądarki.`;
-    } catch (err) {
-      statusEl.classList.add('missing');
-      statusEl.textContent = "Plik źródłowy już nie istnieje, został przeniesiony lub zmieniono jego nazwę.";
-    }
   }
 
   // ==========================================
@@ -2858,11 +2818,9 @@
     const cap = await activeDb.caps.get(editingModalCapId);
     if (!cap) return;
 
-    const newSourcePath = document.getElementById('modalSourcePathInput').value.trim();
     const newOcrText = document.getElementById('modalOcrInput').value.trim();
     const newNotes = document.getElementById('modalNotesInput').value.trim();
 
-    cap.sourceImagePath = newSourcePath;
     cap.colors = [...new Set(modalDraftColors)];
     delete cap.color;
     cap.ocrText = newOcrText;
@@ -2879,7 +2837,6 @@
     editingModalCapId = null;
     modalDraftTags = [];
     modalDraftColors = [];
-    modalSourceHandle = null;
     modalSourceImageId = null;
     if (modalPreviewObjectUrl) {
       URL.revokeObjectURL(modalPreviewObjectUrl);
