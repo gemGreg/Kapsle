@@ -745,8 +745,14 @@
 
       <label style="display:inline-flex; align-items:center; gap:6px;">
         Czułość tła:
-        <input type="range" id="sensitivitySlider" min="8" max="65" value="22" oninput="onSensitivityChange()" />
-        <span id="sensitivityVal">22</span>
+        <input type="range" id="sensitivitySlider" min="8" max="95" value="65" oninput="onSensitivityChange()" />
+        <span id="sensitivityVal">65</span>
+      </label>
+
+      <label style="display:inline-flex; align-items:center; gap:6px;">
+        Rozmiar okręgów:
+        <input type="range" id="circleScaleSlider" min="70" max="160" value="100" oninput="onCircleScaleChange()" />
+        <span id="circleScaleVal">100%</span>
       </label>
 
       <label style="display:inline-flex; align-items:center; gap:6px;">
@@ -1088,7 +1094,21 @@
 
   function getSensitivityValue() {
     const el = document.getElementById('sensitivitySlider');
-    return el ? parseInt(el.value, 10) : 22;
+    return el ? parseInt(el.value, 10) : 65;
+  }
+
+  function getCircleScaleFactor() {
+    const el = document.getElementById('circleScaleSlider');
+    return el ? (parseInt(el.value, 10) / 100) : 1;
+  }
+
+  function applyCircleScaleToCircles(circles, scaleFactor) {
+    circles.forEach(c => {
+      if (typeof c.baseR !== 'number' || !Number.isFinite(c.baseR)) {
+        c.baseR = c.r;
+      }
+      c.r = Math.max(MIN_CIRCLE_RADIUS, c.baseR * scaleFactor);
+    });
   }
 
   function getTagConfidenceThreshold() {
@@ -1251,7 +1271,12 @@
 
   function syncCurrentCirclesToQueue() {
     if (batchQueueIndex >= 0 && batchQueueIndex < batchQueue.length && batchQueue[batchQueueIndex]) {
-      batchQueue[batchQueueIndex].circles = currentCircles.map(c => ({ x: c.x, y: c.y, r: c.r }));
+      batchQueue[batchQueueIndex].circles = currentCircles.map(c => ({
+        x: c.x,
+        y: c.y,
+        r: c.r,
+        baseR: typeof c.baseR === 'number' ? c.baseR : c.r
+      }));
     }
   }
 
@@ -1711,8 +1736,12 @@
     activeSourceImageId = null;
 
     await loadBitmapToCleanCanvas(item.file);
+    const scaleFactor = getCircleScaleFactor();
     currentCircles = Array.isArray(item.circles)
-      ? item.circles.map(c => ({ x: c.x, y: c.y, r: c.r }))
+      ? item.circles.map(c => {
+          const baseR = typeof c.baseR === 'number' ? c.baseR : c.r;
+          return { x: c.x, y: c.y, baseR, r: Math.max(MIN_CIRCLE_RADIUS, baseR * scaleFactor) };
+        })
       : [];
 
     dragMode = null;
@@ -1825,6 +1854,18 @@
     runCapDetection();
   }
 
+  function onCircleScaleChange() {
+    const el = document.getElementById('circleScaleSlider');
+    const pct = el ? parseInt(el.value, 10) : 100;
+    const label = document.getElementById('circleScaleVal');
+    if (label) label.innerText = `${pct}%`;
+
+    applyCircleScaleToCircles(currentCircles, pct / 100);
+    syncCurrentCirclesToQueue();
+    invalidatePreviewState(false);
+    drawEditorCanvas();
+  }
+
   function detectCirclesFromCanvas(sourceCanvas, sensitivity) {
     let src = cv.imread(sourceCanvas);
     let lab = new cv.Mat();
@@ -1873,14 +1914,19 @@
     cv.findContours(sureFg, contours, hierarchy, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
 
     let candidates = [];
+    // Skalowanie promienia kompensuje próg 0.55 na transformacji odległości oraz obejmuje krawędź kapsla
+    const CIRCLE_RADIUS_SCALE = 2.16;
+    const scaleFactor = getCircleScaleFactor();
     for (let i = 0; i < contours.size(); i++) {
       let cnt = contours.get(i);
       if (cv.contourArea(cnt) < 120) continue;
       let circle = cv.minEnclosingCircle(cnt);
+      const baseR = Math.max(MIN_CIRCLE_RADIUS, circle.radius * CIRCLE_RADIUS_SCALE);
       candidates.push({
         x: circle.center.x,
         y: circle.center.y,
-        r: Math.max(MIN_CIRCLE_RADIUS, circle.radius * 1.82)
+        baseR: baseR,
+        r: Math.max(MIN_CIRCLE_RADIUS, baseR * scaleFactor)
       });
     }
 
@@ -1993,7 +2039,7 @@
       const defaultR = currentCircles.length > 0
         ? currentCircles[currentCircles.length - 1].r
         : 45;
-      currentCircles.push({ x: pos.x, y: pos.y, r: defaultR });
+      currentCircles.push({ x: pos.x, y: pos.y, r: defaultR, baseR: defaultR / getCircleScaleFactor() });
       activeCircleIdx = currentCircles.length - 1;
       dragMode = 'create';
       syncCurrentCirclesToQueue();
@@ -2026,6 +2072,7 @@
     } else if (dragMode === 'create' || dragMode === 'resize') {
       const newRadius = Math.hypot(pos.x - circle.x, pos.y - circle.y);
       circle.r = Math.max(MIN_CIRCLE_RADIUS, newRadius);
+      circle.baseR = circle.r / getCircleScaleFactor();
     }
 
     syncCurrentCirclesToQueue();
