@@ -691,7 +691,7 @@
       <div id="batchProgressLabel" style="font-size:0.95rem; font-weight:600; color:var(--muted);"></div>
 
       <div class="toolbar-right">
-        <button class="secondary" onclick="exportZipDatabase()">📦 Zapisz ZIP</button>
+        <button id="exportZipBtn" class="secondary" onclick="exportZipDatabase()" title="Zapisz całą bazę kapsli i kopie obrazów do pliku ZIP (niezależnie od filtrów i zaznaczenia)">📦 Zapisz ZIP</button>
         <input type="file" id="importZipInput" accept=".zip" style="display:none;" onchange="importZipDatabase(event)" />
         <button class="secondary" onclick="document.getElementById('importZipInput').click()">📂 Otwórz ZIP (zastąp)</button>
       </div>
@@ -1523,10 +1523,15 @@
     return 'bin';
   }
 
-  function openBlobInNewTab(blob) {
-    const url = URL.createObjectURL(blob);
-    window.open(url, '_blank', 'noopener,noreferrer');
-    setTimeout(() => URL.revokeObjectURL(url), 15000);
+  function openBlobInNewTab(blob, fallbackMime = 'image/jpeg') {
+    if (!isBlobLike(blob)) return null;
+    const safeBlob = (blob.type && blob.type !== 'application/octet-stream')
+      ? blob
+      : new Blob([blob], { type: fallbackMime || 'image/jpeg' });
+    const url = URL.createObjectURL(safeBlob);
+    const win = window.open(url, '_blank', 'noopener,noreferrer');
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    return win;
   }
 
   // ==========================================
@@ -2631,13 +2636,14 @@
     }
 
     const backup = await activeDb.sourceImages.get(modalSourceImageId);
-    if (!backup || !(backup.blob instanceof Blob)) {
+    if (!backup || !isBlobLike(backup.blob)) {
       statusEl.classList.add('missing');
       statusEl.textContent = "Kopia zapasowa tego obrazu została usunięta.";
       return;
     }
 
-    openBlobInNewTab(backup.blob);
+    const fallbackMime = backup.mimeType || inferImageMimeFromPath(backup.name, 'image/jpeg');
+    openBlobInNewTab(backup.blob, fallbackMime);
     statusEl.classList.add('ok');
     statusEl.textContent = `Otwarto kopię obrazu "${backup.name}" w nowej karcie.`;
   }
@@ -2739,7 +2745,7 @@
     listEl.innerHTML = '';
     backups.forEach(item => {
       const linkedCapsCount = allCaps.filter(c => c.sourceImageId === item.id).length;
-      const thumbUrl = item.blob instanceof Blob ? URL.createObjectURL(item.blob) : '';
+      const thumbUrl = isBlobLike(item.blob) ? URL.createObjectURL(item.blob) : '';
       if (thumbUrl) backupModalObjectUrls.push(thumbUrl);
 
       const dateText = item.createdAt ? new Date(item.createdAt).toLocaleString('pl-PL') : 'brak daty';
@@ -2772,11 +2778,12 @@
     const activeDb = await initDatabase();
     if (!activeDb) return;
     const item = await activeDb.sourceImages.get(backupId);
-    if (!item || !(item.blob instanceof Blob)) {
+    if (!item || !isBlobLike(item.blob)) {
       alert("Nie znaleziono kopii obrazu.");
       return;
     }
-    openBlobInNewTab(item.blob);
+    const fallbackMime = item.mimeType || inferImageMimeFromPath(item.name, 'image/jpeg');
+    openBlobInNewTab(item.blob, fallbackMime);
   }
 
   async function deleteBackedUpImage(backupId) {
@@ -4000,6 +4007,77 @@
   // ==========================================
   // 6. ZAPIS / OTWÓRZ ARCHIWUM ZIP (KAPSLE + KOPIE OBRAZÓW ŹRÓDŁOWYCH)
   // ==========================================
+  function isBlobLike(value) {
+    if (!value) return false;
+    if (value instanceof Blob) return true;
+    return Object.prototype.toString.call(value) === '[object Blob]' ||
+      (typeof value.size === 'number' && typeof value.slice === 'function' && typeof value.arrayBuffer === 'function');
+  }
+
+  function dataUrlToBlob(dataUrl) {
+    if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:')) return null;
+    const commaIdx = dataUrl.indexOf(',');
+    if (commaIdx === -1) return null;
+    const header = dataUrl.slice(5, commaIdx);
+    const body = dataUrl.slice(commaIdx + 1);
+    const mimeMatch = header.match(/^([^;]+)/);
+    const mime = mimeMatch ? mimeMatch[1] : 'application/octet-stream';
+    const isBase64 = header.includes(';base64');
+
+    try {
+      let bytes;
+      if (isBase64) {
+        const binary = atob(body);
+        bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+      } else {
+        bytes = new TextEncoder().encode(decodeURIComponent(body));
+      }
+      return new Blob([bytes], { type: mime });
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function inferImageMimeFromPath(filePath, fallbackMime = 'image/webp') {
+    const lower = String(filePath || '').toLowerCase();
+    if (lower.endsWith('.png')) return 'image/png';
+    if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+    if (lower.endsWith('.webp')) return 'image/webp';
+    if (lower.endsWith('.gif')) return 'image/gif';
+    return fallbackMime;
+  }
+
+  async function detectImageMimeFromBlob(blob, fallbackMime = 'image/jpeg') {
+    if (!isBlobLike(blob)) return fallbackMime;
+    if (blob.type && blob.type !== 'application/octet-stream') return blob.type;
+    try {
+      const buf = await blob.slice(0, 12).arrayBuffer();
+      const b = new Uint8Array(buf);
+      if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
+      if (b.length >= 4 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return 'image/png';
+      if (b.length >= 12 &&
+          b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 &&
+          b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) return 'image/webp';
+      if (b.length >= 4 && b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x38) return 'image/gif';
+    } catch (_) {}
+    return fallbackMime;
+  }
+
+  function resolveCapExportBlob(cap) {
+    if (!cap) return null;
+    if (isBlobLike(cap.imageBlob)) return cap.imageBlob;
+    if (cap.imageBlob instanceof ArrayBuffer || ArrayBuffer.isView(cap.imageBlob)) {
+      return new Blob([cap.imageBlob], { type: 'image/webp' });
+    }
+    if (typeof cap.image === 'string' && cap.image.startsWith('data:')) {
+      return dataUrlToBlob(cap.image);
+    }
+    return null;
+  }
+
   async function exportZipDatabase() {
     const activeDb = await initDatabase();
     if (!activeDb) {
@@ -4011,74 +4089,112 @@
       return;
     }
 
-    const allCaps = await activeDb.caps.toArray();
-    const allSourceImages = await activeDb.sourceImages.toArray();
-
-    const zip = new JSZip();
-    const capsFolder = zip.folder("caps");
-    const sourcesFolder = zip.folder("source-images");
-
-    const sourceIdToZipFile = new Map();
-    const sourceImagesMeta = [];
-
-    for (let i = 0; i < allSourceImages.length; i++) {
-      const srcImg = allSourceImages[i];
-      if (!(srcImg.blob instanceof Blob)) continue;
-      const ext = getImageExtensionFromBlob(srcImg.blob);
-      const fileName = `src-${String(i + 1).padStart(4, '0')}.${ext}`;
-      const relPath = `source-images/${fileName}`;
-      sourcesFolder.file(fileName, srcImg.blob);
-      sourceIdToZipFile.set(srcImg.id, relPath);
-      sourceImagesMeta.push({
-        id: srcImg.id,
-        name: srcImg.name || fileName,
-        size: srcImg.size || srcImg.blob.size || 0,
-        mimeType: srcImg.mimeType || srcImg.blob.type || 'image/jpeg',
-        createdAt: srcImg.createdAt || Date.now(),
-        file: relPath
-      });
+    const exportBtn = document.getElementById('exportZipBtn');
+    const progressEl = document.getElementById('batchProgressLabel');
+    if (exportBtn) {
+      exportBtn.disabled = true;
+      exportBtn.innerText = "⏳ Zapisywanie ZIP...";
     }
 
-    const metadataList = [];
-    for (let i = 0; i < allCaps.length; i++) {
-      const cap = allCaps[i];
-      const { id, imageBlob, image, color, sourceFileHandle, ...rest } = cap;
-      let imageFileName = null;
+    try {
+      // Zawsze pobieramy wszystkie rekordy z bazy, niezależnie od filtrów i zaznaczeń
+      const allCaps = await activeDb.caps.toArray();
+      const allSourceImages = await activeDb.sourceImages.toArray();
 
-      if (imageBlob instanceof Blob) {
-        const ext = getImageExtensionFromBlob(imageBlob);
-        const num = String(i + 1).padStart(4, '0');
-        imageFileName = `cap-${num}.${ext}`;
-        capsFolder.file(imageFileName, imageBlob);
+      const zip = new JSZip();
+      const capsFolder = zip.folder("caps");
+      const sourcesFolder = zip.folder("source-images");
+
+      const sourceIdToZipFile = new Map();
+      const sourceImagesMeta = [];
+
+      for (let i = 0; i < allSourceImages.length; i++) {
+        const srcImg = allSourceImages[i];
+        let srcBlob = isBlobLike(srcImg.blob)
+          ? srcImg.blob
+          : (srcImg.blob instanceof ArrayBuffer || ArrayBuffer.isView(srcImg.blob)
+              ? new Blob([srcImg.blob], { type: srcImg.mimeType || 'image/jpeg' })
+              : null);
+        if (!srcBlob) continue;
+        const detectedSrcMime = await detectImageMimeFromBlob(
+          srcBlob,
+          srcImg.mimeType || inferImageMimeFromPath(srcImg.name, 'image/jpeg')
+        );
+        if (!srcBlob.type || srcBlob.type === 'application/octet-stream') {
+          srcBlob = new Blob([srcBlob], { type: detectedSrcMime });
+        }
+        const ext = getImageExtensionFromBlob(srcBlob);
+        const fileName = `src-${String(i + 1).padStart(4, '0')}.${ext}`;
+        const relPath = `source-images/${fileName}`;
+        sourcesFolder.file(fileName, srcBlob);
+        sourceIdToZipFile.set(srcImg.id, relPath);
+        sourceImagesMeta.push({
+          id: srcImg.id,
+          name: srcImg.name || fileName,
+          size: srcImg.size || srcBlob.size || 0,
+          mimeType: detectedSrcMime,
+          createdAt: srcImg.createdAt || Date.now(),
+          file: relPath
+        });
       }
 
-      const createdAt = rest.createdAt || Date.now();
-      metadataList.push({
-        colors: getCapColors(cap),
-        ocrText: rest.ocrText || '',
-        notes: rest.notes || '',
-        tags: Array.isArray(rest.tags) ? rest.tags : [],
-        sourceImagePath: rest.sourceImagePath || '',
-        sourceImageFile: rest.sourceImageId ? (sourceIdToZipFile.get(rest.sourceImageId) || null) : null,
-        createdAt: createdAt,
-        updatedAt: rest.updatedAt || createdAt,
-        imageFile: imageFileName ? `caps/${imageFileName}` : null
-      });
+      const metadataList = [];
+      for (let i = 0; i < allCaps.length; i++) {
+        const cap = allCaps[i];
+        const { id, imageBlob, image, color, sourceFileHandle, ...rest } = cap;
+        let imageFileName = null;
+        const resolvedBlob = resolveCapExportBlob(cap);
+
+        if (resolvedBlob) {
+          const ext = getImageExtensionFromBlob(resolvedBlob);
+          const num = String(i + 1).padStart(4, '0');
+          imageFileName = `cap-${num}.${ext}`;
+          capsFolder.file(imageFileName, resolvedBlob);
+        }
+
+        const createdAt = rest.createdAt || Date.now();
+        metadataList.push({
+          colors: getCapColors(cap),
+          ocrText: rest.ocrText || '',
+          notes: rest.notes || '',
+          tags: Array.isArray(rest.tags) ? rest.tags : [],
+          sourceImagePath: rest.sourceImagePath || '',
+          sourceImageFile: rest.sourceImageId ? (sourceIdToZipFile.get(rest.sourceImageId) || null) : null,
+          createdAt: createdAt,
+          updatedAt: rest.updatedAt || createdAt,
+          imageFile: imageFileName ? `caps/${imageFileName}` : null
+        });
+      }
+
+      zip.file("metadata.json", JSON.stringify({
+        version: 3,
+        caps: metadataList,
+        sourceImages: sourceImagesMeta
+      }, null, 2));
+
+      const zipBlob = await zip.generateAsync({ type: "blob" });
+      const url = URL.createObjectURL(zipBlob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `katalog-kapsli-${new Date().toISOString().slice(0, 10)}.zip`;
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+
+      if (progressEl) {
+        progressEl.textContent = `✅ Zapisano ZIP: ${metadataList.length} kapsli, ${sourceImagesMeta.length} kopii obrazów (cała baza).`;
+      }
+    } catch (err) {
+      console.error("Błąd eksportu ZIP:", err);
+      alert("Nie udało się zapisać archiwum ZIP: " + err.message);
+    } finally {
+      if (exportBtn) {
+        exportBtn.disabled = false;
+        exportBtn.innerText = "📦 Zapisz ZIP";
+      }
     }
-
-    zip.file("metadata.json", JSON.stringify({
-      version: 3,
-      caps: metadataList,
-      sourceImages: sourceImagesMeta
-    }, null, 2));
-
-    const zipBlob = await zip.generateAsync({ type: "blob" });
-    const url = URL.createObjectURL(zipBlob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `katalog-kapsli-${new Date().toISOString().slice(0, 10)}.zip`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 2000);
   }
 
   async function importZipDatabase(event) {
@@ -4122,16 +4238,23 @@
 
       for (const sItem of srcRecords) {
         if (!sItem.file) continue;
-        const normalizedSrcPath = String(sItem.file).replace(/^\/+/, '');
-        const entry = zip.file(normalizedSrcPath);
+        const normalizedSrcPath = String(sItem.file).replace(/\\/g, '/').replace(/^\/+/, '');
+        const entry = zip.file(normalizedSrcPath) || zip.file(`source-images/${normalizedSrcPath}`);
         if (!entry) continue;
-        const blob = await entry.async("blob");
+        const rawBlob = await entry.async("blob");
+        const mimeType = await detectImageMimeFromBlob(
+          rawBlob,
+          sItem.mimeType || inferImageMimeFromPath(sItem.name || normalizedSrcPath, 'image/jpeg')
+        );
+        const blob = (rawBlob.type && rawBlob.type !== 'application/octet-stream')
+          ? rawBlob
+          : new Blob([rawBlob], { type: mimeType });
         const idx = preparedSources.length;
         preparedSources.push({
           name: sItem.name || normalizedSrcPath,
           blob: blob,
           size: sItem.size || blob.size || 0,
-          mimeType: sItem.mimeType || blob.type || 'image/jpeg',
+          mimeType: mimeType,
           createdAt: sItem.createdAt || Date.now()
         });
         zipPathToSourceIndex.set(normalizedSrcPath, idx);
@@ -4141,18 +4264,29 @@
       for (const item of capRecords) {
         let resolvedBlob = null;
         if (item.imageFile) {
-          const normalizedPath = String(item.imageFile).replace(/^\/+/, '');
+          const normalizedPath = String(item.imageFile).replace(/\\/g, '/').replace(/^\/+/, '');
           const imgEntry = zip.file(normalizedPath) || zip.file(`caps/${normalizedPath}`);
           if (imgEntry) {
-            resolvedBlob = await imgEntry.async("blob");
+            const rawBlob = await imgEntry.async("blob");
+            const mimeType = await detectImageMimeFromBlob(
+              rawBlob,
+              inferImageMimeFromPath(normalizedPath, 'image/webp')
+            );
+            resolvedBlob = (rawBlob.type && rawBlob.type !== 'application/octet-stream')
+              ? rawBlob
+              : new Blob([rawBlob], { type: mimeType });
           }
+        } else if (typeof item.image === 'string' && item.image.startsWith('data:')) {
+          resolvedBlob = dataUrlToBlob(item.image);
         }
 
         let linkedSrcIdx = null;
         if (item.sourceImageFile) {
-          const normalizedSrc = String(item.sourceImageFile).replace(/^\/+/, '');
+          const normalizedSrc = String(item.sourceImageFile).replace(/\\/g, '/').replace(/^\/+/, '');
           if (zipPathToSourceIndex.has(normalizedSrc)) {
             linkedSrcIdx = zipPathToSourceIndex.get(normalizedSrc);
+          } else if (zipPathToSourceIndex.has(`source-images/${normalizedSrc}`)) {
+            linkedSrcIdx = zipPathToSourceIndex.get(`source-images/${normalizedSrc}`);
           }
         }
 
