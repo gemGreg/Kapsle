@@ -822,6 +822,8 @@
         <option value="date_asc">Sortuj: Data dodania (od najstarszych)</option>
         <option value="tags_asc">Sortuj: Tagi (A–Z)</option>
         <option value="tags_desc">Sortuj: Tagi (Z–A)</option>
+        <option value="tag_count_desc">Sortuj: Liczba tagów (od największej)</option>
+        <option value="tag_count_asc">Sortuj: Liczba tagów (od najmniejszej)</option>
       </select>
 
       <button class="secondary" onclick="selectAllVisible()">Zaznacz widoczne</button>
@@ -2446,6 +2448,14 @@
     return tags[0] || '\uffff';
   }
 
+  function getCapTagCount(cap) {
+    return new Set(
+      (cap.tags || [])
+        .map(t => String(t).trim().toLowerCase())
+        .filter(Boolean)
+    ).size;
+  }
+
   function sortCapsList(caps, sortMode) {
     const list = [...caps];
     switch (sortMode) {
@@ -2467,6 +2477,18 @@
           const cmp = keyB.localeCompare(keyA, 'pl');
           return cmp !== 0 ? cmp : getCapUpdatedAt(b) - getCapUpdatedAt(a);
         });
+      case 'tag_count_desc':
+        return list.sort((a, b) =>
+          (getCapTagCount(b) - getCapTagCount(a)) ||
+          (getCapUpdatedAt(b) - getCapUpdatedAt(a)) ||
+          ((b.id || 0) - (a.id || 0))
+        );
+      case 'tag_count_asc':
+        return list.sort((a, b) =>
+          (getCapTagCount(a) - getCapTagCount(b)) ||
+          (getCapUpdatedAt(b) - getCapUpdatedAt(a)) ||
+          ((b.id || 0) - (a.id || 0))
+        );
       case 'date_desc':
       default:
         return list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0) || (b.id || 0) - (a.id || 0));
