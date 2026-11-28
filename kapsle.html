@@ -781,6 +781,9 @@
 
       <button class="secondary" onclick="selectAllVisible()">Zaznacz widoczne</button>
       <button class="secondary" onclick="clearSelection()">Odznacz</button>
+      <button type="button" class="secondary" onclick="openCondensedViewWindow()" title="Otwórz nowe okno ze skondensowanym widokiem kapsli pogrupowanym według tagów">
+        🪟 Widok skondensowany
+      </button>
     </div>
 
     <div id="activeColorFiltersBar" class="active-color-filters" style="display:none;"></div>
@@ -2395,7 +2398,7 @@
     }
   }
 
-  async function renderCatalog() {
+  async function renderCatalog(options = {}) {
     const activeDb = await initDatabase();
     if (!activeDb) {
       document.getElementById('catalogStats').innerText = "Błąd: Dexie nie załadował się.";
@@ -2509,6 +2512,10 @@
 
       grid.appendChild(card);
     });
+
+    if (!options.skipCondensedSync && condensedWindowRef && !condensedWindowRef.closed) {
+      await renderCondensedWindow();
+    }
   }
 
   // ==========================================
@@ -3015,6 +3022,980 @@
     selectedCapIds.clear();
     renderCatalog();
   }
+
+  // ==========================================
+  // 5D. SKONDENSOWANY WIDOK W NOWYM OKNIE (GRUPOWANIE WG TAGÓW)
+  // ==========================================
+  const CONDENSED_ALL_TAG = '__ALL__';
+  const CONDENSED_UNTAGGED_TAG = '__UNTAGGED__';
+
+  let condensedWindowRef = null;
+  let condensedWindowObjectUrls = [];
+  let condensedSections = []; // { id, selectedTag }
+  let condensedCustomTags = new Set();
+  let condensedNextSectionId = 1;
+  let condensedSearchQuery = '';
+  let condensedThumbSize = 68;
+  let condensedShowLabels = true;
+
+  function revokeCondensedWindowObjectUrls() {
+    condensedWindowObjectUrls.forEach(({ url, urlApi }) => {
+      try {
+        urlApi.revokeObjectURL(url);
+      } catch (_) {}
+    });
+    condensedWindowObjectUrls = [];
+  }
+
+  function getCondensedCapImageSrc(cap, popupWin) {
+    if (cap.imageBlob instanceof Blob) {
+      const urlApi = (popupWin && popupWin.URL) ? popupWin.URL : URL;
+      const url = urlApi.createObjectURL(cap.imageBlob);
+      condensedWindowObjectUrls.push({ url, urlApi });
+      return url;
+    }
+    return cap.image || '';
+  }
+
+  function isSpecialCondensedTag(tagValue) {
+    return tagValue === CONDENSED_ALL_TAG || tagValue === CONDENSED_UNTAGGED_TAG;
+  }
+
+  function collectCondensedTagStats(allCaps) {
+    const tagCounts = new Map();
+    let untaggedCount = 0;
+
+    allCaps.forEach(cap => {
+      const cleanTags = [...new Set(
+        (cap.tags || [])
+          .map(t => String(t).trim().toLowerCase())
+          .filter(Boolean)
+      )];
+      if (cleanTags.length === 0) {
+        untaggedCount++;
+      } else {
+        cleanTags.forEach(t => {
+          tagCounts.set(t, (tagCounts.get(t) || 0) + 1);
+        });
+      }
+    });
+
+    condensedCustomTags.forEach(tag => {
+      if (!tagCounts.has(tag)) {
+        tagCounts.set(tag, 0);
+      }
+    });
+
+    condensedSections.forEach(sec => {
+      if (sec.selectedTag && !isSpecialCondensedTag(sec.selectedTag) && !tagCounts.has(sec.selectedTag)) {
+        tagCounts.set(sec.selectedTag, 0);
+      }
+    });
+
+    const sortedTags = [...tagCounts.entries()]
+      .sort((a, b) => {
+        if (b[1] !== a[1]) return b[1] - a[1];
+        return a[0].localeCompare(b[0], 'pl');
+      })
+      .map(([tag]) => tag);
+
+    return { sortedTags, tagCounts, untaggedCount };
+  }
+
+  function buildDefaultCondensedSections(allCaps) {
+    const { sortedTags, untaggedCount } = collectCondensedTagStats(allCaps);
+    const sections = sortedTags.map(tag => ({
+      id: condensedNextSectionId++,
+      selectedTag: tag
+    }));
+
+    if (untaggedCount > 0) {
+      sections.push({
+        id: condensedNextSectionId++,
+        selectedTag: CONDENSED_UNTAGGED_TAG
+      });
+    } else if (sections.length === 0) {
+      sections.push({
+        id: condensedNextSectionId++,
+        selectedTag: CONDENSED_ALL_TAG
+      });
+    }
+
+    return sections;
+  }
+
+  function filterCapsForCondensedSection(allCaps, selectedTag, searchQuery, sortMode) {
+    let filtered = allCaps;
+
+    if (selectedTag === CONDENSED_UNTAGGED_TAG) {
+      filtered = filtered.filter(c =>
+        !(c.tags || []).some(t => String(t).trim().length > 0)
+      );
+    } else if (selectedTag !== CONDENSED_ALL_TAG) {
+      filtered = filtered.filter(c =>
+        (c.tags || []).some(t => String(t).trim().toLowerCase() === selectedTag)
+      );
+    }
+
+    const q = (searchQuery || '').trim().toLowerCase();
+    if (q) {
+      filtered = filtered.filter(c =>
+        (c.tags || []).some(t => String(t).toLowerCase().includes(q)) ||
+        getCapColors(c).some(col => col.toLowerCase().includes(q)) ||
+        (c.ocrText && c.ocrText.toLowerCase().includes(q)) ||
+        (c.notes && c.notes.toLowerCase().includes(q)) ||
+        (c.sourceImagePath && c.sourceImagePath.toLowerCase().includes(q))
+      );
+    }
+
+    return sortCapsList(filtered, sortMode);
+  }
+
+  function setCondensedStatus(message, isWarning = false) {
+    if (!condensedWindowRef || condensedWindowRef.closed) return;
+    const el = condensedWindowRef.document.getElementById('condensedStatusMsg');
+    if (!el) return;
+    el.textContent = message || '';
+    el.className = `c-status-msg${isWarning ? ' warn' : ''}`;
+  }
+
+  function updateCondensedSelectionUi(popupDoc) {
+    if (!popupDoc) return;
+    const count = selectedCapIds.size;
+    const badge = popupDoc.getElementById('condensedSelectedCount');
+    if (badge) badge.textContent = String(count);
+
+    popupDoc.querySelectorAll('.c-cap[data-cap-id]').forEach(tile => {
+      const capId = Number(tile.getAttribute('data-cap-id'));
+      tile.classList.toggle('selected', selectedCapIds.has(capId));
+    });
+
+    popupDoc.querySelectorAll('.c-add-sel-btn').forEach(btn => {
+      const isSpecial = btn.getAttribute('data-special') === '1';
+      btn.textContent = count > 0 ? `+ Dodaj zaznaczone (${count})` : '+ Dodaj zaznaczone';
+      btn.classList.toggle('has-selection', !isSpecial && count > 0);
+    });
+  }
+
+  function formatCondensedCapTooltip(cap) {
+    const parts = [`Kapsel #${cap.id}`];
+    if (cap.ocrText && cap.ocrText.trim()) parts.push(`OCR: ${cap.ocrText.trim()}`);
+    const colors = getCapColors(cap);
+    if (colors.length > 0) parts.push(`Kolory: ${colors.join(', ')}`);
+    const tags = (cap.tags || []).filter(Boolean);
+    parts.push(`Tagi: ${tags.length > 0 ? tags.join(', ') : 'brak'}`);
+    if (cap.notes && cap.notes.trim()) parts.push(`Notatki: ${cap.notes.trim()}`);
+    parts.push('Kliknij, aby zaznaczyć/odznaczyć');
+    return parts.join('\n');
+  }
+
+  async function addSelectionToCondensedSection(sectionId) {
+    const section = condensedSections.find(s => s.id === sectionId);
+    if (!section) return;
+
+    if (isSpecialCondensedTag(section.selectedTag)) {
+      setCondensedStatus('Wybierz konkretny tag w tej sekcji, aby dodać do niej zaznaczone kapsle.', true);
+      return;
+    }
+
+    if (selectedCapIds.size === 0) {
+      setCondensedStatus('Najpierw zaznacz kapsle (kliknij dowolny kapsel w tym lub głównym oknie).', true);
+      return;
+    }
+
+    const activeDb = await initDatabase();
+    if (!activeDb) return;
+
+    const targetTag = section.selectedTag;
+    let addedCount = 0;
+
+    for (const id of selectedCapIds) {
+      const cap = await activeDb.caps.get(id);
+      if (!cap) continue;
+      const normalized = (cap.tags || []).map(t => String(t).trim().toLowerCase()).filter(Boolean);
+      if (!normalized.includes(targetTag)) {
+        cap.tags = [...new Set([...normalized, targetTag])];
+        await saveModifiedCap(cap);
+        addedCount++;
+      }
+    }
+
+    if (addedCount > 0) {
+      setCondensedStatus(`Dodano tag „${targetTag}” do ${addedCount} zaznaczonych kapsli.`);
+    } else {
+      setCondensedStatus(`Wszystkie zaznaczone kapsle należą już do grupy „${targetTag}”.`);
+    }
+
+    await renderCatalog({ skipCondensedSync: true });
+    await renderCondensedWindow();
+  }
+
+  async function removeTagFromCapInCondensed(capId, tagToRemove) {
+    const activeDb = await initDatabase();
+    if (!activeDb) return;
+    const cap = await activeDb.caps.get(capId);
+    if (!cap) return;
+
+    cap.tags = (cap.tags || [])
+      .map(t => String(t).trim().toLowerCase())
+      .filter(t => t && t !== tagToRemove);
+
+    await saveModifiedCap(cap);
+    setCondensedStatus(`Usunięto tag „${tagToRemove}” z kapsla #${capId}.`);
+    await renderCatalog({ skipCondensedSync: true });
+    await renderCondensedWindow();
+  }
+
+  async function selectAllCapsInCondensedSection(capsInSection) {
+    capsInSection.forEach(c => selectedCapIds.add(c.id));
+    if (condensedWindowRef && !condensedWindowRef.closed) {
+      updateCondensedSelectionUi(condensedWindowRef.document);
+    }
+    setCondensedStatus(`Zaznaczono kapsle w sekcji (${capsInSection.length}).`);
+    await renderCatalog({ skipCondensedSync: true });
+  }
+
+  async function addNewCondensedGroup(rawTagName) {
+    const clean = String(rawTagName || '').trim().toLowerCase();
+    if (!clean) {
+      setCondensedStatus('Wpisz nazwę tagu dla nowej grupy.', true);
+      return;
+    }
+
+    condensedCustomTags.add(clean);
+    condensedSections.unshift({
+      id: condensedNextSectionId++,
+      selectedTag: clean
+    });
+    setCondensedStatus(`Dodano sekcję dla grupy „${clean}”.`);
+    await renderCondensedWindow();
+  }
+
+  async function addEmptyCondensedSection() {
+    const activeDb = await initDatabase();
+    const allCaps = activeDb ? await activeDb.caps.toArray() : [];
+    const { sortedTags } = collectCondensedTagStats(allCaps);
+    const usedTags = new Set(condensedSections.map(s => s.selectedTag));
+    const unusedTag = sortedTags.find(t => !usedTags.has(t));
+    const defaultTag = unusedTag || sortedTags[0] || CONDENSED_ALL_TAG;
+
+    condensedSections.unshift({
+      id: condensedNextSectionId++,
+      selectedTag: defaultTag
+    });
+    setCondensedStatus('Dodano nową sekcję — wybierz tag z listy rozwijanej.');
+    await renderCondensedWindow();
+  }
+
+  async function resetCondensedSectionsToDefault() {
+    const activeDb = await initDatabase();
+    const allCaps = activeDb ? await activeDb.caps.toArray() : [];
+    condensedSections = buildDefaultCondensedSections(allCaps);
+    setCondensedStatus('Przywrócono domyślne sekcje pogrupowane według tagów.');
+    await renderCondensedWindow();
+  }
+
+  async function renderCondensedWindow() {
+    if (!condensedWindowRef || condensedWindowRef.closed) return;
+    const popupDoc = condensedWindowRef.document;
+    const container = popupDoc.getElementById('condensedSectionsContainer');
+    if (!container) return;
+
+    const prevScrollTop = popupDoc.documentElement.scrollTop || popupDoc.body.scrollTop || 0;
+
+    const activeDb = await initDatabase();
+    if (!activeDb) {
+      container.innerHTML = '<div class="c-empty">Błąd: baza danych Dexie nie jest dostępna.</div>';
+      return;
+    }
+
+    const allCaps = await activeDb.caps.toArray();
+    const sortSelectEl = document.getElementById('sortSelect');
+    const sortMode = sortSelectEl ? sortSelectEl.value : 'updated_desc';
+    const { sortedTags, tagCounts, untaggedCount } = collectCondensedTagStats(allCaps);
+
+    const datalist = popupDoc.getElementById('condensedTagSuggestions');
+    if (datalist) {
+      datalist.innerHTML = sortedTags
+        .map(t => `<option value="${escapeHtml(t)}"></option>`)
+        .join('');
+    }
+
+    const summaryEl = popupDoc.getElementById('condensedSummaryStats');
+    if (summaryEl) {
+      summaryEl.textContent = `Kapsle: ${allCaps.length} • Tagi: ${sortedTags.length} • Sekcje: ${condensedSections.length}`;
+    }
+
+    popupDoc.documentElement.style.setProperty('--thumb-size', `${condensedThumbSize}px`);
+
+    revokeCondensedWindowObjectUrls();
+    container.innerHTML = '';
+
+    if (allCaps.length === 0) {
+      container.innerHTML = '<div class="c-empty">Brak kapsli w katalogu. Dodaj kapsle w głównym oknie.</div>';
+      updateCondensedSelectionUi(popupDoc);
+      return;
+    }
+
+    if (condensedSections.length === 0) {
+      container.innerHTML = '<div class="c-empty">Wszystkie sekcje zostały zamknięte. Kliknij „+ Dodaj sekcję” lub „↺ Domyślne wg tagów”.</div>';
+      updateCondensedSelectionUi(popupDoc);
+      return;
+    }
+
+    condensedSections.forEach(section => {
+      const sectionEl = popupDoc.createElement('section');
+      sectionEl.className = 'c-section';
+
+      const headerEl = popupDoc.createElement('div');
+      headerEl.className = 'c-section-header';
+
+      const selectWrap = popupDoc.createElement('div');
+      selectWrap.className = 'c-section-title-wrap';
+
+      const tagLabel = popupDoc.createElement('span');
+      tagLabel.textContent = '🏷️';
+      tagLabel.style.fontSize = '1rem';
+
+      const selectEl = popupDoc.createElement('select');
+      selectEl.className = 'c-tag-select';
+      selectEl.setAttribute('aria-label', 'Wybierz tag dla sekcji');
+
+      if (sortedTags.length > 0) {
+        const tagsGroup = popupDoc.createElement('optgroup');
+        tagsGroup.label = 'Tagi';
+        sortedTags.forEach(tag => {
+          const opt = popupDoc.createElement('option');
+          opt.value = tag;
+          opt.textContent = `${tag} (${tagCounts.get(tag) || 0})`;
+          if (section.selectedTag === tag) opt.selected = true;
+          tagsGroup.appendChild(opt);
+        });
+        selectEl.appendChild(tagsGroup);
+      }
+
+      const specialGroup = popupDoc.createElement('optgroup');
+      specialGroup.label = 'Inne widoki';
+
+      const untaggedOpt = popupDoc.createElement('option');
+      untaggedOpt.value = CONDENSED_UNTAGGED_TAG;
+      untaggedOpt.textContent = `— Bez tagów — (${untaggedCount})`;
+      if (section.selectedTag === CONDENSED_UNTAGGED_TAG) untaggedOpt.selected = true;
+      specialGroup.appendChild(untaggedOpt);
+
+      const allOpt = popupDoc.createElement('option');
+      allOpt.value = CONDENSED_ALL_TAG;
+      allOpt.textContent = `— Wszystkie kapsle — (${allCaps.length})`;
+      if (section.selectedTag === CONDENSED_ALL_TAG) allOpt.selected = true;
+      specialGroup.appendChild(allOpt);
+
+      selectEl.appendChild(specialGroup);
+
+      selectEl.onchange = () => {
+        section.selectedTag = selectEl.value;
+        renderCondensedWindow();
+      };
+
+      const sectionCaps = filterCapsForCondensedSection(allCaps, section.selectedTag, condensedSearchQuery, sortMode);
+
+      const countBadge = popupDoc.createElement('span');
+      countBadge.className = 'c-count-badge';
+      countBadge.textContent = `${sectionCaps.length}`;
+
+      selectWrap.appendChild(tagLabel);
+      selectWrap.appendChild(selectEl);
+      selectWrap.appendChild(countBadge);
+
+      const actionsEl = popupDoc.createElement('div');
+      actionsEl.className = 'c-section-actions';
+
+      const selectGroupBtn = popupDoc.createElement('button');
+      selectGroupBtn.type = 'button';
+      selectGroupBtn.className = 'c-btn c-btn-secondary';
+      selectGroupBtn.textContent = '☑ Zaznacz grupę';
+      selectGroupBtn.title = 'Zaznacz wszystkie kapsle widoczne w tej sekcji';
+      selectGroupBtn.disabled = sectionCaps.length === 0;
+      selectGroupBtn.onclick = () => selectAllCapsInCondensedSection(sectionCaps);
+
+      const addSelBtn = popupDoc.createElement('button');
+      addSelBtn.type = 'button';
+      addSelBtn.className = 'c-btn c-btn-primary c-add-sel-btn';
+      const isSpecial = isSpecialCondensedTag(section.selectedTag);
+      addSelBtn.setAttribute('data-special', isSpecial ? '1' : '0');
+      addSelBtn.disabled = isSpecial;
+      addSelBtn.title = isSpecial
+        ? 'Wybierz konkretny tag z listy powyżej, aby przypisać zaznaczone kapsle'
+        : `Dodaj aktualnie zaznaczone kapsle do grupy „${section.selectedTag}”`;
+      addSelBtn.onclick = () => addSelectionToCondensedSection(section.id);
+
+      const closeSecBtn = popupDoc.createElement('button');
+      closeSecBtn.type = 'button';
+      closeSecBtn.className = 'c-btn c-btn-ghost';
+      closeSecBtn.textContent = '✕';
+      closeSecBtn.title = 'Zamknij tę sekcję z widoku (nie usuwa tagów z kapsli)';
+      closeSecBtn.onclick = () => {
+        condensedSections = condensedSections.filter(s => s.id !== section.id);
+        renderCondensedWindow();
+      };
+
+      actionsEl.appendChild(selectGroupBtn);
+      actionsEl.appendChild(addSelBtn);
+      actionsEl.appendChild(closeSecBtn);
+
+      headerEl.appendChild(selectWrap);
+      headerEl.appendChild(actionsEl);
+      sectionEl.appendChild(headerEl);
+
+      const gridEl = popupDoc.createElement('div');
+      gridEl.className = 'c-grid';
+
+      if (sectionCaps.length === 0) {
+        const emptyEl = popupDoc.createElement('div');
+        emptyEl.className = 'c-section-empty';
+        emptyEl.textContent = condensedSearchQuery.trim()
+          ? 'Brak pasujących kapsli dla bieżącego filtra.'
+          : 'Brak kapsli w tej grupie — zaznacz kapsle i kliknij „+ Dodaj zaznaczone”.';
+        gridEl.appendChild(emptyEl);
+      } else {
+        sectionCaps.forEach(cap => {
+          const tile = popupDoc.createElement('div');
+          tile.className = `c-cap${selectedCapIds.has(cap.id) ? ' selected' : ''}`;
+          tile.setAttribute('data-cap-id', String(cap.id));
+          tile.title = formatCondensedCapTooltip(cap);
+
+          const checkBadge = popupDoc.createElement('span');
+          checkBadge.className = 'c-cap-check';
+          checkBadge.textContent = '✓';
+          tile.appendChild(checkBadge);
+
+          if (!isSpecial) {
+            const removeBtn = popupDoc.createElement('button');
+            removeBtn.type = 'button';
+            removeBtn.className = 'c-cap-remove';
+            removeBtn.textContent = '×';
+            removeBtn.title = `Usuń tag „${section.selectedTag}” z kapsla #${cap.id}`;
+            removeBtn.onclick = (e) => {
+              e.stopPropagation();
+              removeTagFromCapInCondensed(cap.id, section.selectedTag);
+            };
+            tile.appendChild(removeBtn);
+          }
+
+          const zoomBtn = popupDoc.createElement('button');
+          zoomBtn.type = 'button';
+          zoomBtn.className = 'c-cap-zoom';
+          zoomBtn.textContent = '🔍';
+          zoomBtn.title = `Otwórz szczegóły kapsla #${cap.id} w głównym oknie`;
+          zoomBtn.onclick = (e) => {
+            e.stopPropagation();
+            window.focus();
+            openCapModal(cap.id);
+          };
+          tile.appendChild(zoomBtn);
+
+          const img = popupDoc.createElement('img');
+          img.src = getCondensedCapImageSrc(cap, condensedWindowRef);
+          img.alt = cap.ocrText ? `Kapsel: ${cap.ocrText}` : `Kapsel #${cap.id}`;
+          img.loading = 'lazy';
+          tile.appendChild(img);
+
+          if (condensedShowLabels) {
+            const labelEl = popupDoc.createElement('div');
+            labelEl.className = 'c-cap-label';
+            const labelText = (cap.ocrText && cap.ocrText.trim()) ? cap.ocrText.trim() : `#${cap.id}`;
+            labelEl.textContent = labelText;
+            tile.appendChild(labelEl);
+          }
+
+          tile.onclick = async (e) => {
+            if (e.target.closest('.c-cap-remove') || e.target.closest('.c-cap-zoom')) return;
+            if (selectedCapIds.has(cap.id)) {
+              selectedCapIds.delete(cap.id);
+            } else {
+              selectedCapIds.add(cap.id);
+            }
+            updateCondensedSelectionUi(popupDoc);
+            await renderCatalog({ skipCondensedSync: true });
+          };
+
+          gridEl.appendChild(tile);
+        });
+      }
+
+      sectionEl.appendChild(gridEl);
+      container.appendChild(sectionEl);
+    });
+
+    updateCondensedSelectionUi(popupDoc);
+    popupDoc.documentElement.scrollTop = prevScrollTop;
+    popupDoc.body.scrollTop = prevScrollTop;
+  }
+
+  function buildCondensedWindowShellHtml() {
+    return `<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Skondensowany widok kapsli — wg tagów</title>
+  <style>
+    :root {
+      --bg: #f1f5f9;
+      --surface: #ffffff;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --danger: #dc2626;
+      --text: #0f172a;
+      --muted: #475569;
+      --border: #cbd5e1;
+      --thumb-size: ${condensedThumbSize}px;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 14px;
+      line-height: 1.35;
+    }
+    .c-topbar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 10px 16px;
+      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
+    }
+    .c-topbar-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+    .c-topbar-row + .c-topbar-row {
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid #e2e8f0;
+    }
+    .c-title {
+      margin: 0;
+      font-size: 1.15rem;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .c-summary {
+      font-size: 0.85rem;
+      color: var(--muted);
+      font-weight: 600;
+    }
+    .c-sel-pill {
+      background: #dbeafe;
+      color: #1e3a8a;
+      border: 1px solid #93c5fd;
+      border-radius: 999px;
+      padding: 3px 10px;
+      font-size: 0.85rem;
+      font-weight: 700;
+    }
+    .c-input {
+      padding: 6px 10px;
+      border: 1px solid #94a3b8;
+      border-radius: 7px;
+      font-size: 0.88rem;
+      font-family: inherit;
+      color: var(--text);
+      background: #fff;
+    }
+    .c-btn {
+      padding: 6px 11px;
+      border: none;
+      border-radius: 7px;
+      font-size: 0.84rem;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: inherit;
+      transition: background 0.12s, opacity 0.12s;
+    }
+    .c-btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    .c-btn-primary {
+      background: #e2e8f0;
+      color: var(--text);
+    }
+    .c-btn-primary.has-selection {
+      background: var(--primary);
+      color: #ffffff;
+    }
+    .c-btn-primary.has-selection:hover:not(:disabled) {
+      background: var(--primary-hover);
+    }
+    .c-btn-accent {
+      background: var(--primary);
+      color: #ffffff;
+    }
+    .c-btn-accent:hover:not(:disabled) {
+      background: var(--primary-hover);
+    }
+    .c-btn-secondary {
+      background: #e2e8f0;
+      color: var(--text);
+    }
+    .c-btn-secondary:hover:not(:disabled) {
+      background: #cbd5e1;
+    }
+    .c-btn-ghost {
+      background: transparent;
+      color: var(--muted);
+      padding: 4px 8px;
+    }
+    .c-btn-ghost:hover {
+      background: #fee2e2;
+      color: var(--danger);
+    }
+    .c-status-msg {
+      margin-left: auto;
+      font-size: 0.84rem;
+      font-weight: 600;
+      color: #15803d;
+    }
+    .c-status-msg.warn {
+      color: #b45309;
+    }
+    .c-main {
+      padding: 14px 16px 28px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      max-width: 1600px;
+      margin: 0 auto;
+    }
+    .c-section {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+    }
+    .c-section-header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 8px;
+      padding-bottom: 7px;
+      border-bottom: 1px solid #e2e8f0;
+    }
+    .c-section-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .c-tag-select {
+      padding: 5px 10px;
+      border: 1px solid #94a3b8;
+      border-radius: 7px;
+      font-size: 0.92rem;
+      font-weight: 700;
+      color: var(--text);
+      background: #f8fafc;
+      min-width: 210px;
+      max-width: 340px;
+    }
+    .c-count-badge {
+      background: #f1f5f9;
+      border: 1px solid #cbd5e1;
+      color: var(--muted);
+      border-radius: 999px;
+      padding: 2px 9px;
+      font-size: 0.8rem;
+      font-weight: 700;
+    }
+    .c-section-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+    .c-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: flex-start;
+    }
+    .c-cap {
+      position: relative;
+      width: calc(var(--thumb-size) + 18px);
+      padding: 5px;
+      border-radius: 8px;
+      border: 2px solid transparent;
+      background: #f8fafc;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      user-select: none;
+      transition: transform 0.08s, border-color 0.08s, background 0.08s;
+    }
+    .c-cap:hover {
+      background: #e2e8f0;
+      transform: translateY(-1px);
+    }
+    .c-cap.selected {
+      border-color: var(--primary);
+      background: #dbeafe;
+    }
+    .c-cap img {
+      width: var(--thumb-size);
+      height: var(--thumb-size);
+      flex-shrink: 0;
+      object-fit: cover;
+      border-radius: 50%;
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
+      display: block;
+    }
+    .c-cap-label {
+      margin-top: 4px;
+      width: 100%;
+      text-align: center;
+      font-size: 11px;
+      font-weight: 600;
+      color: #334155;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .c-cap-check {
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 18px;
+      height: 18px;
+      border-radius: 999px;
+      background: var(--primary);
+      color: #fff;
+      font-size: 11px;
+      font-weight: 700;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+    }
+    .c-cap.selected .c-cap-check {
+      display: inline-flex;
+    }
+    .c-cap-remove,
+    .c-cap-zoom {
+      position: absolute;
+      width: 20px;
+      height: 20px;
+      border-radius: 999px;
+      border: none;
+      padding: 0;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 3;
+    }
+    .c-cap-remove {
+      top: 2px;
+      right: 2px;
+      background: rgba(220, 38, 38, 0.9);
+      color: #fff;
+    }
+    .c-cap-zoom {
+      bottom: 2px;
+      right: 2px;
+      background: rgba(15, 23, 42, 0.78);
+      color: #fff;
+      font-size: 10px;
+    }
+    .c-cap:hover .c-cap-remove,
+    .c-cap:hover .c-cap-zoom {
+      display: inline-flex;
+    }
+    .c-section-empty,
+    .c-empty {
+      color: var(--muted);
+      font-size: 0.9rem;
+      padding: 10px 4px;
+    }
+    .c-empty {
+      background: var(--surface);
+      border-radius: 10px;
+      padding: 20px;
+      text-align: center;
+      border: 1px dashed var(--border);
+    }
+  </style>
+</head>
+<body>
+  <datalist id="condensedTagSuggestions"></datalist>
+  <header class="c-topbar">
+    <div class="c-topbar-row">
+      <h1 class="c-title">🍺 Skondensowany katalog wg tagów</h1>
+      <span id="condensedSummaryStats" class="c-summary"></span>
+      <span class="c-sel-pill">Zaznaczone: <span id="condensedSelectedCount">0</span></span>
+      <button type="button" id="condensedSelectAllBtn" class="c-btn c-btn-secondary">Zaznacz wszystkie</button>
+      <button type="button" id="condensedClearSelBtn" class="c-btn c-btn-secondary">Odznacz</button>
+      <span id="condensedStatusMsg" class="c-status-msg"></span>
+    </div>
+    <div class="c-topbar-row">
+      <input type="text" id="condensedSearchInput" class="c-input" placeholder="Filtruj kapsle (OCR, tag, kolor, notatki)..." style="min-width: 220px; flex: 1;" />
+      <div style="display:inline-flex; align-items:center; gap:6px;">
+        <input type="text" id="condensedNewGroupInput" class="c-input" list="condensedTagSuggestions" placeholder="Nowa grupa (tag)..." style="width: 170px;" />
+        <button type="button" id="condensedAddGroupBtn" class="c-btn c-btn-accent">+ Dodaj grupę</button>
+      </div>
+      <button type="button" id="condensedAddEmptySectionBtn" class="c-btn c-btn-secondary">+ Dodaj sekcję</button>
+      <button type="button" id="condensedResetSectionsBtn" class="c-btn c-btn-secondary" title="Odbuduj sekcje po jednym dla każdego tagu">↺ Domyślne wg tagów</button>
+      <label style="display:inline-flex; align-items:center; gap:5px; font-size:0.84rem; font-weight:600; color:var(--muted);">
+        Rozmiar:
+        <input type="range" id="condensedThumbSizeRange" min="44" max="112" value="${condensedThumbSize}" style="width:85px;" />
+      </label>
+      <label style="display:inline-flex; align-items:center; gap:5px; font-size:0.84rem; font-weight:600; color:var(--muted);">
+        <input type="checkbox" id="condensedShowLabelsCheckbox" ${condensedShowLabels ? 'checked' : ''} />
+        Podpisy
+      </label>
+      <button type="button" id="condensedRefreshBtn" class="c-btn c-btn-secondary" title="Odśwież dane z bazy">🔄 Odśwież</button>
+    </div>
+  </header>
+  <main id="condensedSectionsContainer" class="c-main">
+    <div class="c-empty">Ładowanie kapsli...</div>
+  </main>
+</body>
+</html>`;
+  }
+
+  function wireCondensedWindowControls(popupWin) {
+    const popupDoc = popupWin.document;
+
+    const searchInput = popupDoc.getElementById('condensedSearchInput');
+    if (searchInput) {
+      searchInput.value = condensedSearchQuery;
+      searchInput.oninput = () => {
+        condensedSearchQuery = searchInput.value;
+        renderCondensedWindow();
+      };
+    }
+
+    const newGroupInput = popupDoc.getElementById('condensedNewGroupInput');
+    const addGroupBtn = popupDoc.getElementById('condensedAddGroupBtn');
+    if (addGroupBtn && newGroupInput) {
+      const submitNewGroup = () => {
+        const val = newGroupInput.value;
+        newGroupInput.value = '';
+        addNewCondensedGroup(val);
+      };
+      addGroupBtn.onclick = submitNewGroup;
+      newGroupInput.onkeydown = (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          submitNewGroup();
+        }
+      };
+    }
+
+    const addEmptyBtn = popupDoc.getElementById('condensedAddEmptySectionBtn');
+    if (addEmptyBtn) addEmptyBtn.onclick = () => addEmptyCondensedSection();
+
+    const resetBtn = popupDoc.getElementById('condensedResetSectionsBtn');
+    if (resetBtn) resetBtn.onclick = () => resetCondensedSectionsToDefault();
+
+    const sizeRange = popupDoc.getElementById('condensedThumbSizeRange');
+    if (sizeRange) {
+      sizeRange.oninput = () => {
+        condensedThumbSize = parseInt(sizeRange.value, 10) || 68;
+        popupDoc.documentElement.style.setProperty('--thumb-size', `${condensedThumbSize}px`);
+      };
+    }
+
+    const labelsCheckbox = popupDoc.getElementById('condensedShowLabelsCheckbox');
+    if (labelsCheckbox) {
+      labelsCheckbox.onchange = () => {
+        condensedShowLabels = labelsCheckbox.checked;
+        renderCondensedWindow();
+      };
+    }
+
+    const selectAllBtn = popupDoc.getElementById('condensedSelectAllBtn');
+    if (selectAllBtn) {
+      selectAllBtn.onclick = async () => {
+        const activeDb = await initDatabase();
+        if (!activeDb) return;
+        const allCaps = await activeDb.caps.toArray();
+        allCaps.forEach(c => selectedCapIds.add(c.id));
+        updateCondensedSelectionUi(popupDoc);
+        setCondensedStatus(`Zaznaczono wszystkie kapsle (${allCaps.length}).`);
+        await renderCatalog({ skipCondensedSync: true });
+      };
+    }
+
+    const clearSelBtn = popupDoc.getElementById('condensedClearSelBtn');
+    if (clearSelBtn) {
+      clearSelBtn.onclick = async () => {
+        selectedCapIds.clear();
+        updateCondensedSelectionUi(popupDoc);
+        setCondensedStatus('Wyczyszczono zaznaczenie.');
+        await renderCatalog({ skipCondensedSync: true });
+      };
+    }
+
+    const refreshBtn = popupDoc.getElementById('condensedRefreshBtn');
+    if (refreshBtn) refreshBtn.onclick = () => renderCondensedWindow();
+  }
+
+  async function openCondensedViewWindow() {
+    const isExistingOpen = condensedWindowRef && !condensedWindowRef.closed;
+    const popup = window.open('', 'kapsleCondensedWindow', 'width=1360,height=900,resizable=yes,scrollbars=yes');
+    if (!popup) {
+      alert("Przeglądarka zablokowała otwarcie nowego okna. Zezwól na wyskakujące okna dla tej strony.");
+      return;
+    }
+
+    condensedWindowRef = popup;
+
+    if (isExistingOpen && popup.document.getElementById('condensedSectionsContainer')) {
+      popup.focus();
+      await renderCondensedWindow();
+      return;
+    }
+
+    popup.document.open();
+    popup.document.write(buildCondensedWindowShellHtml());
+    popup.document.close();
+
+    popup.addEventListener('beforeunload', () => {
+      revokeCondensedWindowObjectUrls();
+      if (condensedWindowRef === popup) {
+        condensedWindowRef = null;
+      }
+    });
+
+    wireCondensedWindowControls(popup);
+    popup.focus();
+
+    const activeDb = await initDatabase();
+    const allCaps = activeDb ? await activeDb.caps.toArray() : [];
+    condensedSections = buildDefaultCondensedSections(allCaps);
+    await renderCondensedWindow();
+  }
+
+  window.addEventListener('beforeunload', () => {
+    revokeCondensedWindowObjectUrls();
+    if (condensedWindowRef && !condensedWindowRef.closed) {
+      try { condensedWindowRef.close(); } catch (_) {}
+    }
+  });
 
   // ==========================================
   // 6. ZAPIS / OTWÓRZ ARCHIWUM ZIP (KAPSLE + KOPIE OBRAZÓW ŹRÓDŁOWYCH)
