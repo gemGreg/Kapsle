@@ -964,7 +964,7 @@
   <!-- Krok 3: Wyszukiwanie, filtrowanie, sortowanie, chmura tagów i grupowe tagowanie -->
   <div class="panel">
     <div class="toolbar" style="margin-bottom: 14px;">
-      <input type="text" id="searchInput" placeholder="Szukaj po tagach, kolorach, tekście OCR, notatkach..." style="min-width: 240px; flex: 1;" oninput="renderCatalog()" />
+      <input type="text" id="searchInput" placeholder="Szukaj po tagach, kolorach, tekście OCR, notatkach..." style="min-width: 240px; flex: 1;" oninput="scheduleCatalogRender()" />
 
       <div style="display:inline-flex; align-items:center; gap:6px;">
         <input
@@ -982,7 +982,7 @@
         </button>
       </div>
 
-      <select id="sortSelect" aria-label="Sortuj kapsle" onchange="renderCatalog()">
+      <select id="sortSelect" aria-label="Sortuj kapsle" onchange="resetCatalogPaginationAndRender()">
         <option value="updated_desc">Sortuj: Ostatnio modyfikowane</option>
         <option value="date_desc">Sortuj: Data dodania (od najnowszych)</option>
         <option value="date_asc">Sortuj: Data dodania (od najstarszych)</option>
@@ -1042,6 +1042,7 @@
     <span>Kliknij kartę, aby zaznaczyć • Kliknij 🔍, aby powiększyć i edytować</span>
   </div>
   <div class="grid" id="capGrid"></div>
+  <div id="catalogPaginationBar" class="toolbar" style="justify-content: center; margin-top: 20px; display: none;"></div>
 </div>
 
 <!-- Okno powiększonego podglądu wybranego kapsla -->
@@ -1472,7 +1473,39 @@
     await activeDb.caps.put(cap);
   }
 
+  async function bulkUpdateCapsByIds(capIds, mutatorFn) {
+    const activeDb = await initDatabase();
+    if (!activeDb) return { updatedCount: 0, extraCount: 0 };
+    const ids = [...capIds];
+    if (ids.length === 0) return { updatedCount: 0, extraCount: 0 };
+
+    const records = await activeDb.caps.bulkGet(ids);
+    const now = Date.now();
+    const toSave = [];
+    let extraCount = 0;
+
+    for (const cap of records) {
+      if (!cap) continue;
+      const res = mutatorFn(cap, now);
+      if (res && res.changed) {
+        cap.updatedAt = now;
+        toSave.push(cap);
+        if (res.extra) extraCount++;
+      }
+    }
+
+    if (toSave.length > 0) {
+      await activeDb.caps.bulkPut(toSave);
+    }
+    return { updatedCount: toSave.length, extraCount };
+  }
+
   // Stan globalny
+  const CATALOG_PAGE_SIZE = 180;
+  let catalogRenderLimit = CATALOG_PAGE_SIZE;
+  let catalogSearchTimer = null;
+  let condensedSearchTimer = null;
+  let boxesSearchTimer = null;
   let currentCircles = []; // { x, y, r }
   let stagedOcrCache = new Map(); // circleGeometryKey -> { words }
   let lastPreviewItems = null;
@@ -2576,7 +2609,7 @@
     if (!clean) return;
     activeColorFilters.add(clean);
     document.getElementById('colorFilterCombobox').value = '';
-    renderCatalog();
+    resetCatalogPaginationAndRender();
   }
 
   function addColorFilterFromCombobox() {
@@ -2604,12 +2637,12 @@
 
   function removeColorFilter(colorToRemove) {
     activeColorFilters.delete(colorToRemove);
-    renderCatalog();
+    resetCatalogPaginationAndRender();
   }
 
   function clearColorFilters() {
     activeColorFilters.clear();
-    renderCatalog();
+    resetCatalogPaginationAndRender();
   }
 
   function renderActiveColorFiltersBar() {
@@ -2680,7 +2713,7 @@
         } else {
           activeTagFilters.add(tag);
         }
-        renderCatalog();
+        resetCatalogPaginationAndRender();
       };
       cloudEl.appendChild(chip);
     });
@@ -2688,7 +2721,7 @@
 
   function clearTagFilters() {
     activeTagFilters.clear();
-    renderCatalog();
+    resetCatalogPaginationAndRender();
   }
 
   function getTagSortKey(cap) {
@@ -2783,6 +2816,44 @@
     }
   }
 
+  function scheduleCatalogRender() {
+    if (catalogSearchTimer) clearTimeout(catalogSearchTimer);
+    catalogSearchTimer = setTimeout(() => {
+      catalogSearchTimer = null;
+      catalogRenderLimit = CATALOG_PAGE_SIZE;
+      renderCatalog();
+    }, 180);
+  }
+
+  function resetCatalogPaginationAndRender() {
+    catalogRenderLimit = CATALOG_PAGE_SIZE;
+    renderCatalog();
+  }
+
+  function syncMainCatalogSelectionUi() {
+    const countEl = document.getElementById('selectedCount');
+    if (countEl) countEl.innerText = selectedCapIds.size;
+    document.querySelectorAll('#capGrid .cap-card[data-cap-id]').forEach(card => {
+      const capId = Number(card.getAttribute('data-cap-id'));
+      card.classList.toggle('selected', selectedCapIds.has(capId));
+    });
+  }
+
+  function syncAllSelectionUis() {
+    syncMainCatalogSelectionUi();
+    if (condensedWindowRef && !condensedWindowRef.closed) {
+      updateCondensedSelectionUi(condensedWindowRef.document);
+    }
+    if (boxesWindowRef && !boxesWindowRef.closed) {
+      updateBoxesSelectionUi(boxesWindowRef.document);
+    }
+  }
+
+  function showMoreCatalogCaps(showAll = false, totalFiltered = 0) {
+    catalogRenderLimit = showAll ? Math.max(CATALOG_PAGE_SIZE, totalFiltered) : (catalogRenderLimit + CATALOG_PAGE_SIZE);
+    renderCatalog({ skipCondensedSync: true, skipBoxesSync: true });
+  }
+
   async function renderCatalog(options = {}) {
     const activeDb = await initDatabase();
     if (!activeDb) {
@@ -2835,22 +2906,28 @@
 
     revokeActiveObjectUrls();
     visibleCapIds = caps.map(c => c.id);
-    document.getElementById('catalogStats').innerText = `Wyświetlono ${caps.length} z ${allCaps.length} kapsli`;
+    const renderedCaps = caps.slice(0, catalogRenderLimit);
+    const statsText = caps.length === allCaps.length
+      ? `Wyświetlono ${renderedCaps.length} z ${allCaps.length} kapsli`
+      : `Wyświetlono ${renderedCaps.length} z ${caps.length} pasujących (wszystkich: ${allCaps.length})`;
+    document.getElementById('catalogStats').innerText = statsText;
     document.getElementById('selectedCount').innerText = selectedCapIds.size;
 
     const grid = document.getElementById('capGrid');
     grid.innerHTML = '';
+    const fragment = document.createDocumentFragment();
 
-    caps.forEach(cap => {
+    renderedCaps.forEach(cap => {
       const card = document.createElement('div');
       card.className = `cap-card ${selectedCapIds.has(cap.id) ? 'selected' : ''}`;
+      card.setAttribute('data-cap-id', String(cap.id));
       card.onmousedown = (e) => {
         if (e.shiftKey) e.preventDefault();
       };
       card.onclick = (e) => {
         if (e.target.closest('.remove-tag') || e.target.closest('.ocr-box') || e.target.closest('.zoom-btn') || e.target.closest('.colors-wrap')) return;
         applyCapSelectionClick(cap.id, e.shiftKey, visibleCapIds);
-        renderCatalog();
+        syncAllSelectionUis();
       };
 
       const capColors = getCapColors(cap);
@@ -2887,7 +2964,7 @@
       card.innerHTML = `
         <button type="button" class="zoom-btn" title="Powiększ i edytuj kapsel" onclick="openCapModal(${cap.id})">🔍</button>
         <div>
-          <img src="${imgSrc}" alt="Kapsel" />
+          <img src="${imgSrc}" alt="Kapsel" loading="lazy" />
           <div class="ocr-box" id="ocr-box-${cap.id}">${ocrDisplayHtml}</div>
           ${boxHtml}
           ${noteHtml}
@@ -2904,8 +2981,30 @@
         startEditingOcr(cap.id, cap.ocrText || '', ocrBox);
       };
 
-      grid.appendChild(card);
+      fragment.appendChild(card);
     });
+
+    grid.appendChild(fragment);
+
+    const paginationBar = document.getElementById('catalogPaginationBar');
+    if (paginationBar) {
+      const remaining = caps.length - renderedCaps.length;
+      if (remaining > 0) {
+        const nextStep = Math.min(CATALOG_PAGE_SIZE, remaining);
+        paginationBar.style.display = 'flex';
+        paginationBar.innerHTML = `
+          <button type="button" class="secondary" onclick="showMoreCatalogCaps(false, ${caps.length})">
+            Pokaż więcej (+${nextStep}) — pozostało ${remaining}
+          </button>
+          <button type="button" class="secondary" onclick="showMoreCatalogCaps(true, ${caps.length})">
+            Pokaż wszystkie (${caps.length})
+          </button>
+        `;
+      } else {
+        paginationBar.style.display = 'none';
+        paginationBar.innerHTML = '';
+      }
+    }
 
     if (!options.skipCondensedSync && condensedWindowRef && !condensedWindowRef.closed) {
       await renderCondensedWindow();
@@ -3384,39 +3483,35 @@
   }
 
   async function applyBulkTag() {
-    const activeDb = await initDatabase();
-    if (!activeDb) return;
     const input = document.getElementById('bulkTagInput');
     const rawTags = input.value.split(',').map(t => t.trim().toLowerCase()).filter(Boolean);
     if (rawTags.length === 0 || selectedCapIds.size === 0) return;
 
-    for (const id of selectedCapIds) {
-      const cap = await activeDb.caps.get(id);
-      if (cap) {
-        cap.tags = [...new Set([...(cap.tags || []), ...rawTags])];
-        await saveModifiedCap(cap);
-      }
-    }
+    await bulkUpdateCapsByIds(selectedCapIds, (cap) => {
+      const prev = Array.isArray(cap.tags) ? cap.tags : [];
+      const merged = [...new Set([...prev, ...rawTags])];
+      if (merged.length === prev.length) return { changed: false };
+      cap.tags = merged;
+      return { changed: true };
+    });
 
     input.value = '';
     renderCatalog();
   }
 
   async function applyBulkColor() {
-    const activeDb = await initDatabase();
-    if (!activeDb) return;
     const input = document.getElementById('bulkColorInput');
     const newColors = normalizeColorList(input.value);
     if (newColors.length === 0 || selectedCapIds.size === 0) return;
 
-    for (const id of selectedCapIds) {
-      const cap = await activeDb.caps.get(id);
-      if (cap) {
-        cap.colors = [...new Set([...getCapColors(cap), ...newColors])];
-        delete cap.color;
-        await saveModifiedCap(cap);
-      }
-    }
+    await bulkUpdateCapsByIds(selectedCapIds, (cap) => {
+      const prev = getCapColors(cap);
+      const merged = [...new Set([...prev, ...newColors])];
+      if (merged.length === prev.length && cap.color === undefined) return { changed: false };
+      cap.colors = merged;
+      delete cap.color;
+      return { changed: true };
+    });
 
     input.value = '';
     renderCatalog();
@@ -3486,13 +3581,13 @@
 
   function selectAllVisible() {
     visibleCapIds.forEach(id => selectedCapIds.add(id));
-    renderCatalog();
+    syncAllSelectionUis();
   }
 
   function clearSelection() {
     selectedCapIds.clear();
     lastSelectedCapId = null;
-    renderCatalog();
+    syncAllSelectionUis();
   }
 
   // ==========================================
@@ -3584,20 +3679,25 @@
 
   function buildDefaultCondensedSections(allCaps) {
     const { sortedTags, untaggedCount } = collectCondensedTagStats(allCaps);
-    const sections = sortedTags.map(tag => ({
+    const totalSectionsEstimate = sortedTags.length + (untaggedCount > 0 ? 1 : 0);
+    const autoCollapseAfter = totalSectionsEstimate > 20 ? 12 : Infinity;
+    const sections = sortedTags.map((tag, idx) => ({
       id: condensedNextSectionId++,
-      selectedTag: tag
+      selectedTag: tag,
+      collapsed: idx >= autoCollapseAfter
     }));
 
     if (untaggedCount > 0) {
       sections.push({
         id: condensedNextSectionId++,
-        selectedTag: CONDENSED_UNTAGGED_TAG
+        selectedTag: CONDENSED_UNTAGGED_TAG,
+        collapsed: sections.length >= autoCollapseAfter
       });
     } else if (sections.length === 0) {
       sections.push({
         id: condensedNextSectionId++,
-        selectedTag: CONDENSED_ALL_TAG
+        selectedTag: CONDENSED_ALL_TAG,
+        collapsed: false
       });
     }
 
@@ -3758,22 +3858,15 @@
       return;
     }
 
-    const activeDb = await initDatabase();
-    if (!activeDb) return;
-
     const targetTag = section.selectedTag;
-    let addedCount = 0;
-
-    for (const id of selectedCapIds) {
-      const cap = await activeDb.caps.get(id);
-      if (!cap) continue;
+    const { updatedCount: addedCount } = await bulkUpdateCapsByIds(selectedCapIds, (cap) => {
       const normalized = (cap.tags || []).map(t => String(t).trim().toLowerCase()).filter(Boolean);
-      if (!normalized.includes(targetTag)) {
-        cap.tags = [...new Set([...normalized, targetTag])];
-        await saveModifiedCap(cap);
-        addedCount++;
-      }
-    }
+      if (normalized.includes(targetTag)) return { changed: false };
+      cap.tags = [...new Set([...normalized, targetTag])];
+      return { changed: true };
+    });
+
+    section.collapsed = false;
 
     if (addedCount > 0) {
       setCondensedStatus(`Dodano tag „${targetTag}” do ${addedCount} zaznaczonych kapsli.`);
@@ -3803,14 +3896,8 @@
 
   async function selectAllCapsInCondensedSection(capsInSection) {
     capsInSection.forEach(c => selectedCapIds.add(c.id));
-    if (condensedWindowRef && !condensedWindowRef.closed) {
-      updateCondensedSelectionUi(condensedWindowRef.document);
-    }
-    if (boxesWindowRef && !boxesWindowRef.closed) {
-      updateBoxesSelectionUi(boxesWindowRef.document);
-    }
+    syncAllSelectionUis();
     setCondensedStatus(`Zaznaczono kapsle w sekcji (${capsInSection.length}).`);
-    await renderCatalog({ skipCondensedSync: true, skipBoxesSync: true });
   }
 
   async function addNewCondensedGroup(rawTagName) {
@@ -3823,7 +3910,8 @@
     condensedCustomTags.add(clean);
     condensedSections.unshift({
       id: condensedNextSectionId++,
-      selectedTag: clean
+      selectedTag: clean,
+      collapsed: false
     });
     setCondensedStatus(`Dodano sekcję dla grupy „${clean}”.`);
     await renderCondensedWindow();
@@ -3839,7 +3927,8 @@
 
     condensedSections.unshift({
       id: condensedNextSectionId++,
-      selectedTag: defaultTag
+      selectedTag: defaultTag,
+      collapsed: false
     });
     setCondensedStatus('Dodano nową sekcję — wybierz tag z listy rozwijanej.');
     await renderCondensedWindow();
@@ -3851,6 +3940,48 @@
     condensedSections = buildDefaultCondensedSections(allCaps);
     setCondensedStatus('Przywrócono domyślne sekcje pogrupowane według tagów.');
     await renderCondensedWindow();
+  }
+
+  function populateCondensedSectionSelectOptions(popupDoc, selectEl, selectedTag, sortedTags, tagCounts, untaggedCount, totalCapsCount) {
+    if (!selectEl || selectEl.dataset.populated === '1') return;
+    selectEl.dataset.populated = '1';
+    selectEl.innerHTML = '';
+
+    if (sortedTags.length > 0) {
+      const tagsGroup = popupDoc.createElement('optgroup');
+      tagsGroup.label = 'Tagi';
+      sortedTags.forEach(tag => {
+        const opt = popupDoc.createElement('option');
+        opt.value = tag;
+        opt.textContent = `${tag} (${tagCounts.get(tag) || 0})`;
+        if (selectedTag === tag) opt.selected = true;
+        tagsGroup.appendChild(opt);
+      });
+      selectEl.appendChild(tagsGroup);
+    }
+
+    const specialGroup = popupDoc.createElement('optgroup');
+    specialGroup.label = 'Inne widoki';
+
+    const untaggedOpt = popupDoc.createElement('option');
+    untaggedOpt.value = CONDENSED_UNTAGGED_TAG;
+    untaggedOpt.textContent = `— Bez tagów — (${untaggedCount})`;
+    if (selectedTag === CONDENSED_UNTAGGED_TAG) untaggedOpt.selected = true;
+    specialGroup.appendChild(untaggedOpt);
+
+    const allOpt = popupDoc.createElement('option');
+    allOpt.value = CONDENSED_ALL_TAG;
+    allOpt.textContent = `— Wszystkie kapsle — (${totalCapsCount})`;
+    if (selectedTag === CONDENSED_ALL_TAG) allOpt.selected = true;
+    specialGroup.appendChild(allOpt);
+
+    selectEl.appendChild(specialGroup);
+  }
+
+  function getCondensedTagDisplayLabel(tag, tagCounts, untaggedCount, totalCapsCount) {
+    if (tag === CONDENSED_UNTAGGED_TAG) return `— Bez tagów — (${untaggedCount})`;
+    if (tag === CONDENSED_ALL_TAG) return `— Wszystkie kapsle — (${totalCapsCount})`;
+    return `${tag} (${tagCounts.get(tag) || 0})`;
   }
 
   async function renderCondensedWindow() {
@@ -3904,15 +4035,33 @@
       return;
     }
 
+    const sectionsFrag = popupDoc.createDocumentFragment();
+
     condensedSections.forEach(section => {
       const sectionEl = popupDoc.createElement('section');
       sectionEl.className = 'c-section';
 
       const headerEl = popupDoc.createElement('div');
       headerEl.className = 'c-section-header';
+      if (section.collapsed) {
+        headerEl.style.marginBottom = '0';
+        headerEl.style.paddingBottom = '0';
+        headerEl.style.borderBottom = 'none';
+      }
 
       const selectWrap = popupDoc.createElement('div');
       selectWrap.className = 'c-section-title-wrap';
+
+      const collapseBtn = popupDoc.createElement('button');
+      collapseBtn.type = 'button';
+      collapseBtn.className = 'c-btn c-btn-secondary';
+      collapseBtn.style.padding = '4px 8px';
+      collapseBtn.textContent = section.collapsed ? '▸' : '▾';
+      collapseBtn.title = section.collapsed ? 'Rozwiń sekcję' : 'Zwiń sekcję';
+      collapseBtn.onclick = () => {
+        section.collapsed = !section.collapsed;
+        renderCondensedWindow();
+      };
 
       const tagLabel = popupDoc.createElement('span');
       tagLabel.textContent = '🏷️';
@@ -3922,38 +4071,22 @@
       selectEl.className = 'c-tag-select';
       selectEl.setAttribute('aria-label', 'Wybierz tag dla sekcji');
 
-      if (sortedTags.length > 0) {
-        const tagsGroup = popupDoc.createElement('optgroup');
-        tagsGroup.label = 'Tagi';
-        sortedTags.forEach(tag => {
-          const opt = popupDoc.createElement('option');
-          opt.value = tag;
-          opt.textContent = `${tag} (${tagCounts.get(tag) || 0})`;
-          if (section.selectedTag === tag) opt.selected = true;
-          tagsGroup.appendChild(opt);
-        });
-        selectEl.appendChild(tagsGroup);
-      }
+      const currentOpt = popupDoc.createElement('option');
+      currentOpt.value = section.selectedTag;
+      currentOpt.textContent = getCondensedTagDisplayLabel(section.selectedTag, tagCounts, untaggedCount, allCaps.length);
+      currentOpt.selected = true;
+      selectEl.appendChild(currentOpt);
 
-      const specialGroup = popupDoc.createElement('optgroup');
-      specialGroup.label = 'Inne widoki';
-
-      const untaggedOpt = popupDoc.createElement('option');
-      untaggedOpt.value = CONDENSED_UNTAGGED_TAG;
-      untaggedOpt.textContent = `— Bez tagów — (${untaggedCount})`;
-      if (section.selectedTag === CONDENSED_UNTAGGED_TAG) untaggedOpt.selected = true;
-      specialGroup.appendChild(untaggedOpt);
-
-      const allOpt = popupDoc.createElement('option');
-      allOpt.value = CONDENSED_ALL_TAG;
-      allOpt.textContent = `— Wszystkie kapsle — (${allCaps.length})`;
-      if (section.selectedTag === CONDENSED_ALL_TAG) allOpt.selected = true;
-      specialGroup.appendChild(allOpt);
-
-      selectEl.appendChild(specialGroup);
+      const ensurePopulated = () => populateCondensedSectionSelectOptions(
+        popupDoc, selectEl, section.selectedTag, sortedTags, tagCounts, untaggedCount, allCaps.length
+      );
+      selectEl.onmousedown = ensurePopulated;
+      selectEl.onfocus = ensurePopulated;
+      selectEl.onkeydown = ensurePopulated;
 
       selectEl.onchange = () => {
         section.selectedTag = selectEl.value;
+        section.collapsed = false;
         renderCondensedWindow();
       };
 
@@ -3963,6 +4096,7 @@
       countBadge.className = 'c-count-badge';
       countBadge.textContent = `${sectionCaps.length}`;
 
+      selectWrap.appendChild(collapseBtn);
       selectWrap.appendChild(tagLabel);
       selectWrap.appendChild(selectEl);
       selectWrap.appendChild(countBadge);
@@ -4007,44 +4141,47 @@
       headerEl.appendChild(actionsEl);
       sectionEl.appendChild(headerEl);
 
-      const gridEl = popupDoc.createElement('div');
-      gridEl.className = 'c-grid';
+      if (!section.collapsed) {
+        const gridEl = popupDoc.createElement('div');
+        gridEl.className = 'c-grid';
 
-      if (sectionCaps.length === 0) {
-        const emptyEl = popupDoc.createElement('div');
-        emptyEl.className = 'c-section-empty';
-        emptyEl.textContent = condensedSearchQuery.trim()
-          ? 'Brak pasujących kapsli dla bieżącego filtra.'
-          : 'Brak kapsli w tej grupie — zaznacz kapsle i kliknij „+ Dodaj zaznaczone”.';
-        gridEl.appendChild(emptyEl);
-      } else {
-        const sectionOrderedIds = sectionCaps.map(c => c.id);
-        sectionOrderedIds.forEach(id => lastCondensedOrderedIds.push(id));
-        sectionCaps.forEach(cap => {
-          const boxName = cap.boxId != null ? (boxNameById.get(cap.boxId) || null) : null;
-          const tile = createSharedCapTile(popupDoc, condensedWindowRef, condensedWindowObjectUrls, cap, {
-            boxName,
-            canRemove: !isSpecial,
-            removeTitle: `Usuń tag „${section.selectedTag}” z kapsla #${cap.id}`,
-            onRemove: (c) => removeTagFromCapInCondensed(c.id, section.selectedTag),
-            showLabel: condensedShowLabels,
-            primaryOrderedIds: sectionOrderedIds,
-            getFallbackOrderedIds: () => lastCondensedOrderedIds,
-            onToggleSelection: async () => {
-              updateCondensedSelectionUi(popupDoc);
-              if (boxesWindowRef && !boxesWindowRef.closed) {
-                updateBoxesSelectionUi(boxesWindowRef.document);
+        if (sectionCaps.length === 0) {
+          const emptyEl = popupDoc.createElement('div');
+          emptyEl.className = 'c-section-empty';
+          emptyEl.textContent = condensedSearchQuery.trim()
+            ? 'Brak pasujących kapsli dla bieżącego filtra.'
+            : 'Brak kapsli w tej grupie — zaznacz kapsle i kliknij „+ Dodaj zaznaczone”.';
+          gridEl.appendChild(emptyEl);
+        } else {
+          const sectionOrderedIds = sectionCaps.map(c => c.id);
+          sectionOrderedIds.forEach(id => lastCondensedOrderedIds.push(id));
+          const tilesFrag = popupDoc.createDocumentFragment();
+          sectionCaps.forEach(cap => {
+            const boxName = cap.boxId != null ? (boxNameById.get(cap.boxId) || null) : null;
+            const tile = createSharedCapTile(popupDoc, condensedWindowRef, condensedWindowObjectUrls, cap, {
+              boxName,
+              canRemove: !isSpecial,
+              removeTitle: `Usuń tag „${section.selectedTag}” z kapsla #${cap.id}`,
+              onRemove: (c) => removeTagFromCapInCondensed(c.id, section.selectedTag),
+              showLabel: condensedShowLabels,
+              primaryOrderedIds: sectionOrderedIds,
+              getFallbackOrderedIds: () => lastCondensedOrderedIds,
+              onToggleSelection: async () => {
+                syncAllSelectionUis();
               }
-              await renderCatalog({ skipCondensedSync: true, skipBoxesSync: true });
-            }
+            });
+            tilesFrag.appendChild(tile);
           });
-          gridEl.appendChild(tile);
-        });
+          gridEl.appendChild(tilesFrag);
+        }
+
+        sectionEl.appendChild(gridEl);
       }
 
-      sectionEl.appendChild(gridEl);
-      container.appendChild(sectionEl);
+      sectionsFrag.appendChild(sectionEl);
     });
+
+    container.appendChild(sectionsFrag);
 
     updateCondensedSelectionUi(popupDoc);
     popupDoc.documentElement.scrollTop = prevScrollTop;
@@ -4504,6 +4641,8 @@
         <button type="button" id="condensedAddGroupBtn" class="c-btn c-btn-accent">+ Dodaj grupę</button>
       </div>
       <button type="button" id="condensedAddEmptySectionBtn" class="c-btn c-btn-secondary">+ Dodaj sekcję</button>
+      <button type="button" id="condensedCollapseAllBtn" class="c-btn c-btn-secondary" title="Zwiń wszystkie sekcje">▾ Zwiń</button>
+      <button type="button" id="condensedExpandAllBtn" class="c-btn c-btn-secondary" title="Rozwiń wszystkie sekcje">▸ Rozwiń</button>
       <button type="button" id="condensedResetSectionsBtn" class="c-btn c-btn-secondary" title="Odbuduj sekcje po jednym dla każdego tagu">↺ Domyślne wg tagów</button>
       <label style="display:inline-flex; align-items:center; gap:5px; font-size:0.84rem; font-weight:600; color:var(--muted);">
         Rozmiar:
@@ -4531,7 +4670,11 @@
       searchInput.value = condensedSearchQuery;
       searchInput.oninput = () => {
         condensedSearchQuery = searchInput.value;
-        renderCondensedWindow();
+        if (condensedSearchTimer) clearTimeout(condensedSearchTimer);
+        condensedSearchTimer = setTimeout(() => {
+          condensedSearchTimer = null;
+          renderCondensedWindow();
+        }, 180);
       };
     }
 
@@ -4554,6 +4697,22 @@
 
     const addEmptyBtn = popupDoc.getElementById('condensedAddEmptySectionBtn');
     if (addEmptyBtn) addEmptyBtn.onclick = () => addEmptyCondensedSection();
+
+    const collapseAllBtn = popupDoc.getElementById('condensedCollapseAllBtn');
+    if (collapseAllBtn) {
+      collapseAllBtn.onclick = () => {
+        condensedSections.forEach(s => { s.collapsed = true; });
+        renderCondensedWindow();
+      };
+    }
+
+    const expandAllBtn = popupDoc.getElementById('condensedExpandAllBtn');
+    if (expandAllBtn) {
+      expandAllBtn.onclick = () => {
+        condensedSections.forEach(s => { s.collapsed = false; });
+        renderCondensedWindow();
+      };
+    }
 
     const resetBtn = popupDoc.getElementById('condensedResetSectionsBtn');
     if (resetBtn) resetBtn.onclick = () => resetCondensedSectionsToDefault();
@@ -4581,12 +4740,8 @@
         if (!activeDb) return;
         const allCaps = await activeDb.caps.toArray();
         allCaps.forEach(c => selectedCapIds.add(c.id));
-        updateCondensedSelectionUi(popupDoc);
-        if (boxesWindowRef && !boxesWindowRef.closed) {
-          updateBoxesSelectionUi(boxesWindowRef.document);
-        }
+        syncAllSelectionUis();
         setCondensedStatus(`Zaznaczono wszystkie kapsle (${allCaps.length}).`);
-        await renderCatalog({ skipCondensedSync: true, skipBoxesSync: true });
       };
     }
 
@@ -4595,12 +4750,8 @@
       clearSelBtn.onclick = async () => {
         selectedCapIds.clear();
         lastSelectedCapId = null;
-        updateCondensedSelectionUi(popupDoc);
-        if (boxesWindowRef && !boxesWindowRef.closed) {
-          updateBoxesSelectionUi(boxesWindowRef.document);
-        }
+        syncAllSelectionUis();
         setCondensedStatus('Wyczyszczono zaznaczenie.');
-        await renderCatalog({ skipCondensedSync: true, skipBoxesSync: true });
       };
     }
 
@@ -4883,21 +5034,12 @@
     const box = await activeDb.boxes.get(boxId);
     if (!box) return;
 
-    let assignedCount = 0;
-    let movedCount = 0;
-    const now = Date.now();
-
-    for (const id of selectedCapIds) {
-      const cap = await activeDb.caps.get(id);
-      if (!cap) continue;
-      if (cap.boxId !== boxId) {
-        if (cap.boxId != null) movedCount++;
-        cap.boxId = boxId;
-        cap.updatedAt = now;
-        await activeDb.caps.put(cap);
-        assignedCount++;
-      }
-    }
+    const { updatedCount: assignedCount, extraCount: movedCount } = await bulkUpdateCapsByIds(selectedCapIds, (cap) => {
+      if (cap.boxId === boxId) return { changed: false };
+      const hadPreviousBox = cap.boxId != null;
+      cap.boxId = boxId;
+      return { changed: true, extra: hadPreviousBox };
+    });
 
     if (assignedCount > 0) {
       const movedNote = movedCount > 0 ? ` (przeniesiono z innych pudełek: ${movedCount})` : '';
@@ -4930,14 +5072,8 @@
 
   async function selectAllCapsInBoxSection(capsInSection, labelText) {
     capsInSection.forEach(c => selectedCapIds.add(c.id));
-    if (boxesWindowRef && !boxesWindowRef.closed) {
-      updateBoxesSelectionUi(boxesWindowRef.document);
-    }
-    if (condensedWindowRef && !condensedWindowRef.closed) {
-      updateCondensedSelectionUi(condensedWindowRef.document);
-    }
+    syncAllSelectionUis();
     setBoxesStatus(`Zaznaczono kapsle (${capsInSection.length}) — ${labelText}.`);
-    await renderCatalog({ skipCondensedSync: true, skipBoxesSync: true });
   }
 
   async function renderBoxesWindow() {
@@ -4977,11 +5113,7 @@
     container.innerHTML = '';
 
     const onTileSelectionToggle = async () => {
-      updateBoxesSelectionUi(popupDoc);
-      if (condensedWindowRef && !condensedWindowRef.closed) {
-        updateCondensedSelectionUi(condensedWindowRef.document);
-      }
-      await renderCatalog({ skipCondensedSync: true, skipBoxesSync: true });
+      syncAllSelectionUis();
     };
 
     if (allBoxes.length === 0) {
@@ -5126,6 +5258,7 @@
         } else {
           const boxOrderedIds = boxCaps.map(c => c.id);
           boxOrderedIds.forEach(id => lastBoxesOrderedIds.push(id));
+          const boxFrag = popupDoc.createDocumentFragment();
           boxCaps.forEach(cap => {
             const tile = createSharedCapTile(popupDoc, boxesWindowRef, boxesWindowObjectUrls, cap, {
               boxName: box.name,
@@ -5137,8 +5270,9 @@
               getFallbackOrderedIds: () => lastBoxesOrderedIds,
               onToggleSelection: onTileSelectionToggle
             });
-            gridEl.appendChild(tile);
+            boxFrag.appendChild(tile);
           });
+          gridEl.appendChild(boxFrag);
         }
 
         sectionEl.appendChild(gridEl);
@@ -5213,6 +5347,7 @@
     } else {
       const unassignedOrderedIds = filteredUnassigned.map(c => c.id);
       unassignedOrderedIds.forEach(id => lastBoxesOrderedIds.push(id));
+      const unassignedFrag = popupDoc.createDocumentFragment();
       filteredUnassigned.forEach(cap => {
         const tile = createSharedCapTile(popupDoc, boxesWindowRef, boxesWindowObjectUrls, cap, {
           boxName: null,
@@ -5222,8 +5357,9 @@
           getFallbackOrderedIds: () => lastBoxesOrderedIds,
           onToggleSelection: onTileSelectionToggle
         });
-        unassignedGrid.appendChild(tile);
+        unassignedFrag.appendChild(tile);
       });
+      unassignedGrid.appendChild(unassignedFrag);
     }
 
     unassignedSection.appendChild(unassignedGrid);
@@ -5303,7 +5439,11 @@
       searchInput.value = boxesSearchQuery;
       searchInput.oninput = () => {
         boxesSearchQuery = searchInput.value;
-        renderBoxesWindow();
+        if (boxesSearchTimer) clearTimeout(boxesSearchTimer);
+        boxesSearchTimer = setTimeout(() => {
+          boxesSearchTimer = null;
+          renderBoxesWindow();
+        }, 180);
       };
     }
 
@@ -5328,12 +5468,8 @@
       clearSelBtn.onclick = async () => {
         selectedCapIds.clear();
         lastSelectedCapId = null;
-        updateBoxesSelectionUi(popupDoc);
-        if (condensedWindowRef && !condensedWindowRef.closed) {
-          updateCondensedSelectionUi(condensedWindowRef.document);
-        }
+        syncAllSelectionUis();
         setBoxesStatus('Wyczyszczono zaznaczenie.');
-        await renderCatalog({ skipCondensedSync: true, skipBoxesSync: true });
       };
     }
 
@@ -5664,78 +5800,98 @@
       const preparedSources = [];
       const zipPathToSourceIndex = new Map();
 
-      for (const sItem of srcRecords) {
-        if (!sItem.file) continue;
-        const normalizedSrcPath = String(sItem.file).replace(/\\/g, '/').replace(/^\/+/, '');
-        const entry = zip.file(normalizedSrcPath) || zip.file(`source-images/${normalizedSrcPath}`);
-        if (!entry) continue;
-        const rawBlob = await entry.async("blob");
-        const mimeType = await detectImageMimeFromBlob(
-          rawBlob,
-          sItem.mimeType || inferImageMimeFromPath(sItem.name || normalizedSrcPath, 'image/jpeg')
-        );
-        const blob = (rawBlob.type && rawBlob.type !== 'application/octet-stream')
-          ? rawBlob
-          : new Blob([rawBlob], { type: mimeType });
-        const idx = preparedSources.length;
-        preparedSources.push({
-          name: sItem.name || normalizedSrcPath,
-          blob: blob,
-          size: sItem.size || blob.size || 0,
-          mimeType: mimeType,
-          createdAt: sItem.createdAt || Date.now()
-        });
-        zipPathToSourceIndex.set(normalizedSrcPath, idx);
+      const SOURCE_CHUNK_SIZE = 16;
+      for (let start = 0; start < srcRecords.length; start += SOURCE_CHUNK_SIZE) {
+        const slice = srcRecords.slice(start, start + SOURCE_CHUNK_SIZE);
+        const results = await Promise.all(slice.map(async (sItem) => {
+          if (!sItem.file) return null;
+          const normalizedSrcPath = String(sItem.file).replace(/\\/g, '/').replace(/^\/+/, '');
+          const entry = zip.file(normalizedSrcPath) || zip.file(`source-images/${normalizedSrcPath}`);
+          if (!entry) return null;
+          const rawBlob = await entry.async("blob");
+          const mimeType = await detectImageMimeFromBlob(
+            rawBlob,
+            sItem.mimeType || inferImageMimeFromPath(sItem.name || normalizedSrcPath, 'image/jpeg')
+          );
+          const blob = (rawBlob.type && rawBlob.type !== 'application/octet-stream')
+            ? rawBlob
+            : new Blob([rawBlob], { type: mimeType });
+          return {
+            normalizedSrcPath,
+            record: {
+              name: sItem.name || normalizedSrcPath,
+              blob: blob,
+              size: sItem.size || blob.size || 0,
+              mimeType: mimeType,
+              createdAt: sItem.createdAt || Date.now()
+            }
+          };
+        }));
+
+        for (const res of results) {
+          if (!res) continue;
+          const idx = preparedSources.length;
+          preparedSources.push(res.record);
+          zipPathToSourceIndex.set(res.normalizedSrcPath, idx);
+        }
       }
 
       const preparedCaps = [];
-      for (const item of capRecords) {
-        let resolvedBlob = null;
-        if (item.imageFile) {
-          const normalizedPath = String(item.imageFile).replace(/\\/g, '/').replace(/^\/+/, '');
-          const imgEntry = zip.file(normalizedPath) || zip.file(`caps/${normalizedPath}`);
-          if (imgEntry) {
-            const rawBlob = await imgEntry.async("blob");
-            const mimeType = await detectImageMimeFromBlob(
-              rawBlob,
-              inferImageMimeFromPath(normalizedPath, 'image/webp')
-            );
-            resolvedBlob = (rawBlob.type && rawBlob.type !== 'application/octet-stream')
-              ? rawBlob
-              : new Blob([rawBlob], { type: mimeType });
+      const CAP_CHUNK_SIZE = 64;
+      for (let start = 0; start < capRecords.length; start += CAP_CHUNK_SIZE) {
+        const slice = capRecords.slice(start, start + CAP_CHUNK_SIZE);
+        const results = await Promise.all(slice.map(async (item) => {
+          let resolvedBlob = null;
+          if (item.imageFile) {
+            const normalizedPath = String(item.imageFile).replace(/\\/g, '/').replace(/^\/+/, '');
+            const imgEntry = zip.file(normalizedPath) || zip.file(`caps/${normalizedPath}`);
+            if (imgEntry) {
+              const rawBlob = await imgEntry.async("blob");
+              const mimeType = await detectImageMimeFromBlob(
+                rawBlob,
+                inferImageMimeFromPath(normalizedPath, 'image/webp')
+              );
+              resolvedBlob = (rawBlob.type && rawBlob.type !== 'application/octet-stream')
+                ? rawBlob
+                : new Blob([rawBlob], { type: mimeType });
+            }
+          } else if (typeof item.image === 'string' && item.image.startsWith('data:')) {
+            resolvedBlob = dataUrlToBlob(item.image);
           }
-        } else if (typeof item.image === 'string' && item.image.startsWith('data:')) {
-          resolvedBlob = dataUrlToBlob(item.image);
-        }
 
-        let linkedSrcIdx = null;
-        if (item.sourceImageFile) {
-          const normalizedSrc = String(item.sourceImageFile).replace(/\\/g, '/').replace(/^\/+/, '');
-          if (zipPathToSourceIndex.has(normalizedSrc)) {
-            linkedSrcIdx = zipPathToSourceIndex.get(normalizedSrc);
-          } else if (zipPathToSourceIndex.has(`source-images/${normalizedSrc}`)) {
-            linkedSrcIdx = zipPathToSourceIndex.get(`source-images/${normalizedSrc}`);
+          let linkedSrcIdx = null;
+          if (item.sourceImageFile) {
+            const normalizedSrc = String(item.sourceImageFile).replace(/\\/g, '/').replace(/^\/+/, '');
+            if (zipPathToSourceIndex.has(normalizedSrc)) {
+              linkedSrcIdx = zipPathToSourceIndex.get(normalizedSrc);
+            } else if (zipPathToSourceIndex.has(`source-images/${normalizedSrc}`)) {
+              linkedSrcIdx = zipPathToSourceIndex.get(`source-images/${normalizedSrc}`);
+            }
           }
+
+          const createdAt = item.createdAt || Date.now();
+          const linkedBoxIdx = (item.boxId != null && oldBoxIdToIndex.has(item.boxId))
+            ? oldBoxIdToIndex.get(item.boxId)
+            : null;
+
+          return {
+            imageBlob: resolvedBlob,
+            colors: getCapColors(item),
+            ocrText: item.ocrText || '',
+            notes: item.notes || '',
+            tags: Array.isArray(item.tags) ? item.tags : [],
+            sourceImagePath: item.sourceImagePath || '',
+            sourceFileHandle: null,
+            _srcIdx: linkedSrcIdx,
+            _boxIdx: linkedBoxIdx,
+            createdAt: createdAt,
+            updatedAt: item.updatedAt || createdAt
+          };
+        }));
+
+        for (const capObj of results) {
+          preparedCaps.push(capObj);
         }
-
-        const createdAt = item.createdAt || Date.now();
-        const linkedBoxIdx = (item.boxId != null && oldBoxIdToIndex.has(item.boxId))
-          ? oldBoxIdToIndex.get(item.boxId)
-          : null;
-
-        preparedCaps.push({
-          imageBlob: resolvedBlob,
-          colors: getCapColors(item),
-          ocrText: item.ocrText || '',
-          notes: item.notes || '',
-          tags: Array.isArray(item.tags) ? item.tags : [],
-          sourceImagePath: item.sourceImagePath || '',
-          sourceFileHandle: null,
-          _srcIdx: linkedSrcIdx,
-          _boxIdx: linkedBoxIdx,
-          createdAt: createdAt,
-          updatedAt: item.updatedAt || createdAt
-        });
       }
 
       await activeDb.transaction('rw', activeDb.caps, activeDb.sourceImages, activeDb.boxes, async () => {
