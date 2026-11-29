@@ -263,6 +263,38 @@
       align-items: center;
     }
 
+    .auth-bar {
+      display: none;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      width: 100%;
+      margin-bottom: 12px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border-subtle);
+      font-size: 0.94rem;
+    }
+    .auth-user-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      background: var(--filter-chip-bg);
+      border: 1px solid var(--filter-chip-border);
+      color: var(--filter-chip-text);
+      font-weight: 600;
+      font-size: 0.9rem;
+    }
+    .auth-status-msg {
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+    .auth-status-msg.error {
+      color: var(--danger);
+      font-weight: 600;
+    }
+
     input[type="text"], select, textarea {
       padding: 10px 14px;
       border: 1px solid var(--border);
@@ -871,6 +903,8 @@
 
   <!-- Krok 1: Wgrywanie zdjęć (pojedynczo lub wsadowo) i kopia zapasowa ZIP -->
   <div class="panel">
+    <div id="authPanelRow" class="auth-bar"></div>
+
     <div class="toolbar-row">
       <input type="file" id="imageInput" accept="image/*" style="display:none;" onchange="handleFallbackFileInput(event)" />
       <button id="uploadBtn" disabled onclick="pickSourceImage()">
@@ -1254,7 +1288,312 @@
     });
   }
 
-  async function initDatabase() {
+  let storageMode = 'local'; // 'local' | 'server'
+  let serverAuthState = {
+    available: false,
+    authenticated: false,
+    user: null,
+    googleClientId: '',
+    allowlistConfigured: false
+  };
+  let serverStateCache = null; // { caps, boxes, sourceImages, capsById, boxesById, sourcesById }
+  let serverStateLoadPromise = null;
+  let googleGsiLoadPromise = null;
+
+  function resolveAbsoluteMediaUrl(url) {
+    if (!url) return '';
+    try {
+      return new URL(url, window.location.origin).href;
+    } catch (_) {
+      return url;
+    }
+  }
+
+  function setServerCacheFromPayload(payload) {
+    const caps = Array.isArray(payload?.caps) ? payload.caps : [];
+    const boxes = Array.isArray(payload?.boxes) ? payload.boxes : [];
+    const sourceImages = Array.isArray(payload?.sourceImages) ? payload.sourceImages : [];
+    serverStateCache = {
+      caps,
+      boxes,
+      sourceImages,
+      capsById: new Map(caps.map(c => [c.id, c])),
+      boxesById: new Map(boxes.map(b => [b.id, b])),
+      sourcesById: new Map(sourceImages.map(s => [s.id, s]))
+    };
+    return serverStateCache;
+  }
+
+  function upsertCachedRecord(list, map, record) {
+    if (!record) return;
+    map.set(record.id, record);
+    const idx = list.findIndex(x => x.id === record.id);
+    if (idx >= 0) {
+      list[idx] = record;
+    } else {
+      list.push(record);
+    }
+  }
+
+  async function serverApiFetch(url, options = {}) {
+    const res = await fetch(url, {
+      credentials: 'same-origin',
+      ...options
+    });
+    if (res.status === 401) {
+      storageMode = 'local';
+      serverAuthState.authenticated = false;
+      serverAuthState.user = null;
+      serverStateCache = null;
+      refreshAuthBarUi();
+      throw new Error("Sesja wygasła lub wymagane jest ponowne logowanie Google.");
+    }
+    if (!res.ok) {
+      let detail = `HTTP ${res.status}`;
+      try {
+        const errJson = await res.json();
+        if (errJson && errJson.detail) detail = errJson.detail;
+      } catch (_) {}
+      throw new Error(detail);
+    }
+    return res;
+  }
+
+  async function ensureServerStateLoaded(forceRefresh = false) {
+    if (serverStateCache && !forceRefresh) return serverStateCache;
+    if (!serverStateLoadPromise || forceRefresh) {
+      serverStateLoadPromise = (async () => {
+        const res = await serverApiFetch('/api/state');
+        const payload = await res.json();
+        return setServerCacheFromPayload(payload);
+      })();
+    }
+    try {
+      return await serverStateLoadPromise;
+    } finally {
+      serverStateLoadPromise = null;
+    }
+  }
+
+  const serverDbAdapter = {
+    isServerAdapter: true,
+    caps: {
+      async toArray() {
+        const cache = await ensureServerStateLoaded(false);
+        return [...cache.caps];
+      },
+      async count() {
+        const cache = await ensureServerStateLoaded(false);
+        return cache.caps.length;
+      },
+      async get(id) {
+        const cache = await ensureServerStateLoaded(false);
+        const found = cache.capsById.get(id);
+        return found ? { ...found, colors: [...(found.colors || [])], tags: [...(found.tags || [])] } : undefined;
+      },
+      async bulkGet(ids) {
+        const cache = await ensureServerStateLoaded(false);
+        return ids.map(id => {
+          const found = cache.capsById.get(id);
+          return found ? { ...found, colors: [...(found.colors || [])], tags: [...(found.tags || [])] } : undefined;
+        });
+      },
+      async add(capObj) {
+        const created = await serverDbAdapter.caps.bulkAdd([capObj], { allKeys: true });
+        return created[0];
+      },
+      async bulkAdd(capList, opts = {}) {
+        if (!Array.isArray(capList) || capList.length === 0) return opts.allKeys ? [] : undefined;
+        const form = new FormData();
+        const meta = [];
+        let fileIdx = 0;
+
+        for (const item of capList) {
+          let blob = item.imageBlob;
+          if (!isBlobLike(blob) && typeof item.image === 'string' && item.image.startsWith('data:')) {
+            blob = dataUrlToBlob(item.image);
+          }
+          const hasImg = isBlobLike(blob);
+          if (hasImg) {
+            const ext = getImageExtensionFromBlob(blob);
+            form.append('images', blob, `cap.${ext}`);
+          }
+          meta.push({
+            fileIndex: hasImg ? fileIdx++ : null,
+            hasImage: hasImg,
+            colors: getCapColors(item),
+            tags: Array.isArray(item.tags) ? item.tags : [],
+            ocrText: item.ocrText || '',
+            notes: item.notes || '',
+            sourceImagePath: item.sourceImagePath || '',
+            sourceImageId: item.sourceImageId ?? null,
+            boxId: item.boxId ?? null,
+            createdAt: item.createdAt || Date.now(),
+            updatedAt: item.updatedAt || item.createdAt || Date.now()
+          });
+        }
+
+        form.append('metadata', JSON.stringify(meta));
+        const res = await serverApiFetch('/api/caps/batch', { method: 'POST', body: form });
+        const data = await res.json();
+        const cache = await ensureServerStateLoaded(false);
+        const createdCaps = Array.isArray(data.caps) ? data.caps : [];
+        createdCaps.forEach(c => upsertCachedRecord(cache.caps, cache.capsById, c));
+        return opts.allKeys ? createdCaps.map(c => c.id) : createdCaps[createdCaps.length - 1]?.id;
+      },
+      async put(cap) {
+        const res = await serverApiFetch(`/api/caps/${cap.id}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            colors: getCapColors(cap),
+            tags: Array.isArray(cap.tags) ? cap.tags : [],
+            ocrText: cap.ocrText || '',
+            notes: cap.notes || '',
+            sourceImagePath: cap.sourceImagePath || '',
+            sourceImageId: cap.sourceImageId ?? null,
+            boxId: cap.boxId ?? null
+          })
+        });
+        const updated = await res.json();
+        const cache = await ensureServerStateLoaded(false);
+        upsertCachedRecord(cache.caps, cache.capsById, updated);
+        return updated.id;
+      },
+      async bulkPut(capsArray) {
+        if (!Array.isArray(capsArray) || capsArray.length === 0) return;
+        const payload = {
+          caps: capsArray.map(cap => ({
+            id: cap.id,
+            colors: getCapColors(cap),
+            tags: Array.isArray(cap.tags) ? cap.tags : [],
+            ocrText: cap.ocrText || '',
+            notes: cap.notes || '',
+            sourceImagePath: cap.sourceImagePath || '',
+            sourceImageId: cap.sourceImageId ?? null,
+            boxId: cap.boxId ?? null
+          }))
+        };
+        const res = await serverApiFetch('/api/caps/bulk-put', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        const cache = await ensureServerStateLoaded(false);
+        (data.caps || []).forEach(c => upsertCachedRecord(cache.caps, cache.capsById, c));
+      },
+      async bulkDelete(ids) {
+        if (!Array.isArray(ids) || ids.length === 0) return;
+        await serverApiFetch('/api/caps/bulk-delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ids })
+        });
+        const idSet = new Set(ids);
+        const cache = await ensureServerStateLoaded(false);
+        cache.caps = cache.caps.filter(c => !idSet.has(c.id));
+        ids.forEach(id => cache.capsById.delete(id));
+      },
+      where(field) {
+        return {
+          equals(value) {
+            return {
+              async toArray() {
+                const cache = await ensureServerStateLoaded(false);
+                return cache.caps.filter(c => c[field] === value).map(c => ({ ...c }));
+              }
+            };
+          }
+        };
+      }
+    },
+    boxes: {
+      async toArray() {
+        const cache = await ensureServerStateLoaded(false);
+        return [...cache.boxes];
+      },
+      async get(id) {
+        const cache = await ensureServerStateLoaded(false);
+        const found = cache.boxesById.get(id);
+        return found ? { ...found } : undefined;
+      },
+      async add(boxObj) {
+        const res = await serverApiFetch('/api/boxes', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: boxObj.name })
+        });
+        const created = await res.json();
+        const cache = await ensureServerStateLoaded(false);
+        upsertCachedRecord(cache.boxes, cache.boxesById, created);
+        return created.id;
+      },
+      async put(box) {
+        const res = await serverApiFetch(`/api/boxes/${box.id}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: box.name })
+        });
+        const updated = await res.json();
+        const cache = await ensureServerStateLoaded(false);
+        upsertCachedRecord(cache.boxes, cache.boxesById, updated);
+        return updated.id;
+      },
+      async delete(boxId) {
+        await serverApiFetch(`/api/boxes/${boxId}`, { method: 'DELETE' });
+        const cache = await ensureServerStateLoaded(false);
+        cache.boxes = cache.boxes.filter(b => b.id !== boxId);
+        cache.boxesById.delete(boxId);
+        cache.caps.forEach(c => {
+          if (c.boxId === boxId) c.boxId = null;
+        });
+      }
+    },
+    sourceImages: {
+      async toArray() {
+        const cache = await ensureServerStateLoaded(false);
+        return [...cache.sourceImages];
+      },
+      async count() {
+        const cache = await ensureServerStateLoaded(false);
+        return cache.sourceImages.length;
+      },
+      async get(id) {
+        const cache = await ensureServerStateLoaded(false);
+        const found = cache.sourcesById.get(id);
+        return found ? { ...found } : undefined;
+      },
+      async add(srcObj) {
+        const form = new FormData();
+        form.append('file', srcObj.blob, srcObj.name || 'source.jpg');
+        form.append('name', srcObj.name || 'obraz-zrodlowy');
+        form.append('createdAt', String(srcObj.createdAt || Date.now()));
+        const res = await serverApiFetch('/api/source-images', { method: 'POST', body: form });
+        const created = await res.json();
+        const cache = await ensureServerStateLoaded(false);
+        upsertCachedRecord(cache.sourceImages, cache.sourcesById, created);
+        return created.id;
+      },
+      async delete(sourceId) {
+        await serverApiFetch(`/api/source-images/${sourceId}`, { method: 'DELETE' });
+        const cache = await ensureServerStateLoaded(false);
+        cache.sourceImages = cache.sourceImages.filter(s => s.id !== sourceId);
+        cache.sourcesById.delete(sourceId);
+        cache.caps.forEach(c => {
+          if (c.sourceImageId === sourceId) c.sourceImageId = null;
+        });
+      }
+    },
+    async transaction(...args) {
+      const fn = args[args.length - 1];
+      if (typeof fn === 'function') {
+        return await fn();
+      }
+    }
+  };
+
+  async function initLocalDexieDatabase() {
     if (db) return db;
     if (!dbInitPromise) {
       dbInitPromise = (async () => {
@@ -1281,6 +1620,274 @@
       })();
     }
     return dbInitPromise;
+  }
+
+  async function initDatabase() {
+    if (storageMode === 'server') {
+      return serverDbAdapter;
+    }
+    return await initLocalDexieDatabase();
+  }
+
+  function resetCatalogUiContextForModeSwitch() {
+    selectedCapIds.clear();
+    lastSelectedCapId = null;
+    activeTagFilters.clear();
+    activeColorFilters.clear();
+    activeSourceImageId = null;
+    condensedSections = [];
+    condensedCustomTags.clear();
+    boxesAssignedTagFilters.clear();
+    boxesUnassignedTagFilters.clear();
+    catalogRenderLimit = CATALOG_PAGE_SIZE;
+  }
+
+  function loadGoogleGsiScript() {
+    if (window.google && window.google.accounts && window.google.accounts.id) {
+      return Promise.resolve(true);
+    }
+    if (!googleGsiLoadPromise) {
+      googleGsiLoadPromise = new Promise((resolve) => {
+        const script = document.createElement('script');
+        script.src = 'https://accounts.google.com/gsi/client';
+        script.async = true;
+        script.defer = true;
+        script.onload = () => resolve(true);
+        script.onerror = () => resolve(false);
+        document.head.appendChild(script);
+      });
+    }
+    return googleGsiLoadPromise;
+  }
+
+  async function handleGoogleCredentialResponse(response) {
+    const msgEl = document.getElementById('authInlineError');
+    if (msgEl) msgEl.textContent = '';
+    try {
+      const res = await fetch('/api/auth/google', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ credential: response.credential })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || `Błąd logowania (${res.status})`);
+      }
+
+      serverAuthState.authenticated = true;
+      serverAuthState.user = data.user;
+      storageMode = 'server';
+      serverStateCache = null;
+      resetCatalogUiContextForModeSwitch();
+      await ensureServerStateLoaded(true);
+      await refreshAuthBarUi();
+      await renderCatalog();
+    } catch (err) {
+      if (msgEl) {
+        msgEl.textContent = err.message || 'Nie udało się zalogować przez Google.';
+      } else {
+        alert(err.message || 'Nie udało się zalogować przez Google.');
+      }
+    }
+  }
+
+  async function logoutFromServer() {
+    try {
+      await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+    } catch (_) {}
+    storageMode = 'local';
+    serverAuthState.authenticated = false;
+    serverAuthState.user = null;
+    serverStateCache = null;
+    resetCatalogUiContextForModeSwitch();
+    await refreshAuthBarUi();
+    await renderCatalog();
+  }
+
+  async function getLocalMigrationStats() {
+    const localDb = await initLocalDexieDatabase();
+    if (!localDb) return { caps: 0, boxes: 0, sources: 0 };
+    const [caps, boxes, sources] = await Promise.all([
+      localDb.caps.count(),
+      localDb.boxes.count(),
+      localDb.sourceImages.count()
+    ]);
+    return { caps, boxes, sources };
+  }
+
+  async function refreshAuthBarUi() {
+    const row = document.getElementById('authPanelRow');
+    if (!row) return;
+
+    if (!serverAuthState.available) {
+      row.style.display = 'none';
+      row.innerHTML = '';
+      return;
+    }
+
+    row.style.display = 'flex';
+
+    if (serverAuthState.authenticated && serverAuthState.user) {
+      const localStats = await getLocalMigrationStats();
+      const hasLocalData = localStats.caps > 0 || localStats.boxes > 0 || localStats.sources > 0;
+      const migrateBtnHtml = hasLocalData
+        ? `<button type="button" id="migrateLocalBtn" class="primary" onclick="migrateLocalDataToServer()" title="Wyślij lokalną kolekcję z przeglądarki (IndexedDB) na swoje konto na serwerze">
+             ⬆️ Migruj lokalne dane na serwer (${localStats.caps} kapsli)
+           </button>`
+        : '';
+
+      row.innerHTML = `
+        <span class="auth-user-pill">☁️ ${escapeHtml(serverAuthState.user.name || serverAuthState.user.email)} (${escapeHtml(serverAuthState.user.email)})</span>
+        <span class="auth-status-msg">Tryb serwera (SQLite)</span>
+        <div class="toolbar-right">
+          ${migrateBtnHtml}
+          <button type="button" class="secondary" onclick="logoutFromServer()">Wyloguj</button>
+        </div>
+      `;
+      return;
+    }
+
+    row.innerHTML = `
+      <span class="auth-status-msg">🔒 Tryb lokalny (IndexedDB). Zaloguj się przez Google, aby korzystać z kolekcji na serwerze:</span>
+      <div id="googleSignInContainer"></div>
+      <span id="authInlineError" class="auth-status-msg error"></span>
+    `;
+
+    const errEl = document.getElementById('authInlineError');
+    if (!serverAuthState.googleClientId) {
+      if (errEl) errEl.textContent = 'Brak GOOGLE_CLIENT_ID w konfiguracji serwera.';
+      return;
+    }
+    if (!serverAuthState.allowlistConfigured) {
+      if (errEl) errEl.textContent = 'Brak ALLOWED_EMAILS na serwerze.';
+    }
+
+    const gsiReady = await loadGoogleGsiScript();
+    const btnContainer = document.getElementById('googleSignInContainer');
+    if (gsiReady && btnContainer && window.google && window.google.accounts && window.google.accounts.id) {
+      window.google.accounts.id.initialize({
+        client_id: serverAuthState.googleClientId,
+        callback: handleGoogleCredentialResponse
+      });
+      window.google.accounts.id.renderButton(btnContainer, {
+        theme: currentThemeMode === 'dark' ? 'filled_black' : 'outline',
+        size: 'medium',
+        text: 'signin_with',
+        locale: 'pl'
+      });
+    } else if (errEl) {
+      errEl.textContent = 'Nie udało się załadować skryptu Google Sign-In.';
+    }
+  }
+
+  async function checkServerAuthAndInit() {
+    if (window.location.protocol !== 'http:' && window.location.protocol !== 'https:') {
+      storageMode = 'local';
+      serverAuthState.available = false;
+      await refreshAuthBarUi();
+      return;
+    }
+
+    try {
+      const res = await fetch('/api/auth/me', { credentials: 'same-origin', cache: 'no-store' });
+      if (!res.ok) throw new Error('no backend');
+      const data = await res.json();
+      serverAuthState = {
+        available: true,
+        authenticated: Boolean(data.authenticated),
+        user: data.user || null,
+        googleClientId: data.googleClientId || '',
+        allowlistConfigured: Boolean(data.allowlistConfigured)
+      };
+
+      if (serverAuthState.authenticated) {
+        storageMode = 'server';
+        await ensureServerStateLoaded(true);
+      } else {
+        storageMode = 'local';
+      }
+    } catch (_) {
+      storageMode = 'local';
+      serverAuthState.available = false;
+    }
+
+    await refreshAuthBarUi();
+  }
+
+  async function migrateLocalDataToServer() {
+    if (storageMode !== 'server' || !serverAuthState.authenticated) {
+      alert('Najpierw zaloguj się kontem Google.');
+      return;
+    }
+    if (typeof JSZip === 'undefined') {
+      alert('Biblioteka JSZip nie została załadowana.');
+      return;
+    }
+
+    const localDb = await initLocalDexieDatabase();
+    if (!localDb) return;
+
+    const stats = await getLocalMigrationStats();
+    if (stats.caps === 0 && stats.boxes === 0 && stats.sources === 0) {
+      alert('Lokalna baza przeglądarki jest pusta.');
+      return;
+    }
+
+    const cache = await ensureServerStateLoaded(true);
+    const serverCount = cache.caps.length;
+    let mode = 'replace';
+
+    if (serverCount > 0) {
+      const confirmed = confirm(
+        `Na Twoim koncie na serwerze jest już ${serverCount} kapsli.\n` +
+        `Czy chcesz DOŁĄCZYĆ lokalne dane (${stats.caps} kapsli, ${stats.boxes} pudełek, ${stats.sources} kopii obrazów) do kolekcji na serwerze?`
+      );
+      if (!confirmed) return;
+      mode = 'merge';
+    } else {
+      const confirmed = confirm(
+        `Zmigrować lokalne dane (${stats.caps} kapsli, ${stats.boxes} pudełek, ${stats.sources} kopii obrazów) na serwer?`
+      );
+      if (!confirmed) return;
+    }
+
+    const btn = document.getElementById('migrateLocalBtn');
+    const progressEl = document.getElementById('batchProgressLabel');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '⏳ Migrowanie...';
+    }
+
+    try {
+      const { zipBlob } = await buildZipBlobFromDb(localDb);
+      const form = new FormData();
+      form.append('file', zipBlob, 'local-migration.zip');
+
+      const res = await serverApiFetch(`/api/import-zip?mode=${encodeURIComponent(mode)}`, {
+        method: 'POST',
+        body: form
+      });
+      const result = await res.json();
+
+      await ensureServerStateLoaded(true);
+      if (progressEl) {
+        progressEl.textContent = `✅ Zmigrowano na serwer: ${result.capsCount} kapsli, ${result.boxesCount} pudełek, ${result.sourceImagesCount} kopii obrazów.`;
+      }
+      alert(
+        `Migracja zakończona! Przesłano kapsle: ${result.capsCount}, pudełka: ${result.boxesCount}, kopie obrazów: ${result.sourceImagesCount}.\n` +
+        `Lokalna kopia w przeglądarce pozostała nienaruszona jako zapas.`
+      );
+      await renderCatalog();
+    } catch (err) {
+      console.error('Błąd migracji:', err);
+      alert('Nie udało się zmigrować danych na serwer: ' + err.message);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        await refreshAuthBarUi();
+      }
+    }
   }
 
   const STORED_CAP_SIZE = 220;
@@ -1788,6 +2395,7 @@
   }
 
   window.addEventListener('DOMContentLoaded', async () => {
+    await checkServerAuthAndInit();
     await initDatabase();
     await renderCatalog();
     if (typeof cv !== 'undefined' && !cvReady) {
@@ -1826,12 +2434,15 @@
   }
 
   function getCapImageSrc(cap, trackForGrid = true) {
-    if (cap.imageBlob instanceof Blob) {
+    if (isBlobLike(cap.imageBlob)) {
       const url = URL.createObjectURL(cap.imageBlob);
       if (trackForGrid) {
         activeObjectUrls.push(url);
       }
       return url;
+    }
+    if (cap.imageUrl) {
+      return resolveAbsoluteMediaUrl(cap.imageUrl);
     }
     return cap.image || '';
   }
@@ -2487,21 +3098,22 @@
 
       const finalizedItems = computeBatchTags(stagedItems, threshold, existingTagsSet);
       const now = Date.now();
+      const newCapRecords = finalizedItems.map(item => ({
+        imageBlob: item.imageBlob,
+        colors: item.detectedColors,
+        ocrText: item.ocrText,
+        notes: "",
+        tags: item.tags,
+        sourceImagePath: activeSourceImagePath || "",
+        sourceFileHandle: activeSourceFileHandle || null,
+        sourceImageId: item.savedSourceImageId,
+        boxId: null,
+        createdAt: now,
+        updatedAt: now
+      }));
 
-      for (const item of finalizedItems) {
-        await activeDb.caps.add({
-          imageBlob: item.imageBlob,
-          colors: item.detectedColors,
-          ocrText: item.ocrText,
-          notes: "",
-          tags: item.tags,
-          sourceImagePath: activeSourceImagePath || "",
-          sourceFileHandle: activeSourceFileHandle || null,
-          sourceImageId: item.savedSourceImageId,
-          boxId: null,
-          createdAt: now,
-          updatedAt: now
-        });
+      if (newCapRecords.length > 0) {
+        await activeDb.caps.bulkAdd(newCapRecords);
       }
 
       await advanceOrFinishBatchQueue();
@@ -3035,7 +3647,7 @@
 
     const imgEl = document.getElementById('modalCapImage');
     const src = getCapImageSrc(cap, false);
-    if (cap.imageBlob instanceof Blob && src.startsWith('blob:')) {
+    if (isBlobLike(cap.imageBlob) && src.startsWith('blob:')) {
       modalPreviewObjectUrl = src;
     }
     imgEl.src = src;
@@ -3147,14 +3759,18 @@
     }
 
     const backup = await activeDb.sourceImages.get(modalSourceImageId);
-    if (!backup || !isBlobLike(backup.blob)) {
+    if (!backup || (!isBlobLike(backup.blob) && !backup.url)) {
       statusEl.classList.add('missing');
       statusEl.textContent = "Kopia zapasowa tego obrazu została usunięta.";
       return;
     }
 
-    const fallbackMime = backup.mimeType || inferImageMimeFromPath(backup.name, 'image/jpeg');
-    openBlobInNewTab(backup.blob, fallbackMime);
+    if (backup.url) {
+      window.open(resolveAbsoluteMediaUrl(backup.url), '_blank', 'noopener,noreferrer');
+    } else {
+      const fallbackMime = backup.mimeType || inferImageMimeFromPath(backup.name, 'image/jpeg');
+      openBlobInNewTab(backup.blob, fallbackMime);
+    }
     statusEl.classList.add('ok');
     statusEl.textContent = `Otwarto kopię obrazu "${backup.name}" w nowej karcie.`;
   }
@@ -3277,8 +3893,10 @@
     listEl.innerHTML = '';
     backups.forEach(item => {
       const linkedCapsCount = allCaps.filter(c => c.sourceImageId === item.id).length;
-      const thumbUrl = isBlobLike(item.blob) ? URL.createObjectURL(item.blob) : '';
-      if (thumbUrl) backupModalObjectUrls.push(thumbUrl);
+      const thumbUrl = isBlobLike(item.blob)
+        ? URL.createObjectURL(item.blob)
+        : (item.url ? resolveAbsoluteMediaUrl(item.url) : '');
+      if (thumbUrl && thumbUrl.startsWith('blob:')) backupModalObjectUrls.push(thumbUrl);
 
       const dateText = item.createdAt ? new Date(item.createdAt).toLocaleString('pl-PL') : 'brak daty';
       const sizeText = formatFileSize(item.size || (item.blob ? item.blob.size : 0));
@@ -3310,8 +3928,12 @@
     const activeDb = await initDatabase();
     if (!activeDb) return;
     const item = await activeDb.sourceImages.get(backupId);
-    if (!item || !isBlobLike(item.blob)) {
+    if (!item || (!isBlobLike(item.blob) && !item.url)) {
       alert("Nie znaleziono kopii obrazu.");
+      return;
+    }
+    if (item.url) {
+      window.open(resolveAbsoluteMediaUrl(item.url), '_blank', 'noopener,noreferrer');
       return;
     }
     const fallbackMime = item.mimeType || inferImageMimeFromPath(item.name, 'image/jpeg');
@@ -3331,15 +3953,19 @@
 
     if (!confirm(msg)) return;
 
-    const now = Date.now();
-    await activeDb.transaction('rw', activeDb.caps, activeDb.sourceImages, async () => {
-      for (const cap of linkedCaps) {
-        cap.sourceImageId = null;
-        cap.updatedAt = now;
-        await activeDb.caps.put(cap);
-      }
+    if (activeDb.isServerAdapter) {
       await activeDb.sourceImages.delete(backupId);
-    });
+    } else {
+      const now = Date.now();
+      await activeDb.transaction('rw', activeDb.caps, activeDb.sourceImages, async () => {
+        for (const cap of linkedCaps) {
+          cap.sourceImageId = null;
+          cap.updatedAt = now;
+          await activeDb.caps.put(cap);
+        }
+        await activeDb.sourceImages.delete(backupId);
+      });
+    }
 
     await updateBackupCountBadge();
     await renderBackupImagesList();
@@ -3620,6 +4246,9 @@
       const url = urlApi.createObjectURL(cap.imageBlob);
       urlList.push({ url, urlApi });
       return url;
+    }
+    if (cap.imageUrl) {
+      return resolveAbsoluteMediaUrl(cap.imageUrl);
     }
     return cap.image || '';
   }
@@ -5007,15 +5636,19 @@
 
     if (!confirmFn(msg)) return;
 
-    const now = Date.now();
-    await activeDb.transaction('rw', activeDb.caps, activeDb.boxes, async () => {
-      for (const cap of capsInBox) {
-        cap.boxId = null;
-        cap.updatedAt = now;
-        await activeDb.caps.put(cap);
-      }
+    if (activeDb.isServerAdapter) {
       await activeDb.boxes.delete(boxId);
-    });
+    } else {
+      const now = Date.now();
+      await activeDb.transaction('rw', activeDb.caps, activeDb.boxes, async () => {
+        for (const cap of capsInBox) {
+          cap.boxId = null;
+          cap.updatedAt = now;
+          await activeDb.caps.put(cap);
+        }
+        await activeDb.boxes.delete(boxId);
+      });
+    }
 
     if (renamingBoxId === boxId) renamingBoxId = null;
     setBoxesStatus(`Usunięto pudełko „${box.name}”.`);
@@ -5584,8 +6217,103 @@
     return null;
   }
 
+  async function buildZipBlobFromDb(targetDb) {
+    // Zawsze pobieramy wszystkie rekordy z bazy, niezależnie od filtrów i zaznaczeń
+    const allCaps = await targetDb.caps.toArray();
+    const allSourceImages = await targetDb.sourceImages.toArray();
+    const allBoxes = await targetDb.boxes.toArray();
+    const validBoxIds = new Set(allBoxes.map(b => b.id));
+    const boxesMeta = allBoxes.map(b => ({
+      id: b.id,
+      name: b.name || `Pudełko #${b.id}`,
+      createdAt: b.createdAt || Date.now(),
+      updatedAt: b.updatedAt || b.createdAt || Date.now()
+    }));
+
+    const zip = new JSZip();
+    const capsFolder = zip.folder("caps");
+    const sourcesFolder = zip.folder("source-images");
+
+    const sourceIdToZipFile = new Map();
+    const sourceImagesMeta = [];
+
+    for (let i = 0; i < allSourceImages.length; i++) {
+      const srcImg = allSourceImages[i];
+      let srcBlob = isBlobLike(srcImg.blob)
+        ? srcImg.blob
+        : (srcImg.blob instanceof ArrayBuffer || ArrayBuffer.isView(srcImg.blob)
+            ? new Blob([srcImg.blob], { type: srcImg.mimeType || 'image/jpeg' })
+            : null);
+      if (!srcBlob) continue;
+      const detectedSrcMime = await detectImageMimeFromBlob(
+        srcBlob,
+        srcImg.mimeType || inferImageMimeFromPath(srcImg.name, 'image/jpeg')
+      );
+      if (!srcBlob.type || srcBlob.type === 'application/octet-stream') {
+        srcBlob = new Blob([srcBlob], { type: detectedSrcMime });
+      }
+      const ext = getImageExtensionFromBlob(srcBlob);
+      const fileName = `src-${String(i + 1).padStart(4, '0')}.${ext}`;
+      const relPath = `source-images/${fileName}`;
+      sourcesFolder.file(fileName, srcBlob);
+      sourceIdToZipFile.set(srcImg.id, relPath);
+      sourceImagesMeta.push({
+        id: srcImg.id,
+        name: srcImg.name || fileName,
+        size: srcImg.size || srcBlob.size || 0,
+        mimeType: detectedSrcMime,
+        createdAt: srcImg.createdAt || Date.now(),
+        file: relPath
+      });
+    }
+
+    const metadataList = [];
+    for (let i = 0; i < allCaps.length; i++) {
+      const cap = allCaps[i];
+      const { id, imageBlob, image, color, sourceFileHandle, ...rest } = cap;
+      let imageFileName = null;
+      const resolvedBlob = resolveCapExportBlob(cap);
+
+      if (resolvedBlob) {
+        const ext = getImageExtensionFromBlob(resolvedBlob);
+        const num = String(i + 1).padStart(4, '0');
+        imageFileName = `cap-${num}.${ext}`;
+        capsFolder.file(imageFileName, resolvedBlob);
+      }
+
+      const createdAt = rest.createdAt || Date.now();
+      metadataList.push({
+        colors: getCapColors(cap),
+        ocrText: rest.ocrText || '',
+        notes: rest.notes || '',
+        tags: Array.isArray(rest.tags) ? rest.tags : [],
+        sourceImagePath: rest.sourceImagePath || '',
+        sourceImageFile: rest.sourceImageId ? (sourceIdToZipFile.get(rest.sourceImageId) || null) : null,
+        boxId: (rest.boxId != null && validBoxIds.has(rest.boxId)) ? rest.boxId : null,
+        createdAt: createdAt,
+        updatedAt: rest.updatedAt || createdAt,
+        imageFile: imageFileName ? `caps/${imageFileName}` : null
+      });
+    }
+
+    zip.file("metadata.json", JSON.stringify({
+      version: 4,
+      caps: metadataList,
+      sourceImages: sourceImagesMeta,
+      boxes: boxesMeta
+    }, null, 2));
+
+    const zipBlob = await zip.generateAsync({ type: "blob" });
+    return {
+      zipBlob,
+      capsCount: metadataList.length,
+      boxesCount: boxesMeta.length,
+      sourceImagesCount: sourceImagesMeta.length
+    };
+  }
+
   async function exportZipDatabase() {
-    if (typeof JSZip === 'undefined') {
+    if (storageMode !== 'server' && typeof JSZip === 'undefined') {
       alert("Biblioteka JSZip nie została załadowana.");
       return;
     }
@@ -5624,92 +6352,26 @@
     }
 
     try {
-      // Zawsze pobieramy wszystkie rekordy z bazy, niezależnie od filtrów i zaznaczeń
-      const allCaps = await activeDb.caps.toArray();
-      const allSourceImages = await activeDb.sourceImages.toArray();
-      const allBoxes = await activeDb.boxes.toArray();
-      const validBoxIds = new Set(allBoxes.map(b => b.id));
-      const boxesMeta = allBoxes.map(b => ({
-        id: b.id,
-        name: b.name || `Pudełko #${b.id}`,
-        createdAt: b.createdAt || Date.now(),
-        updatedAt: b.updatedAt || b.createdAt || Date.now()
-      }));
+      let zipBlob;
+      let capsCount = 0;
+      let boxesCount = 0;
+      let sourceImagesCount = 0;
 
-      const zip = new JSZip();
-      const capsFolder = zip.folder("caps");
-      const sourcesFolder = zip.folder("source-images");
-
-      const sourceIdToZipFile = new Map();
-      const sourceImagesMeta = [];
-
-      for (let i = 0; i < allSourceImages.length; i++) {
-        const srcImg = allSourceImages[i];
-        let srcBlob = isBlobLike(srcImg.blob)
-          ? srcImg.blob
-          : (srcImg.blob instanceof ArrayBuffer || ArrayBuffer.isView(srcImg.blob)
-              ? new Blob([srcImg.blob], { type: srcImg.mimeType || 'image/jpeg' })
-              : null);
-        if (!srcBlob) continue;
-        const detectedSrcMime = await detectImageMimeFromBlob(
-          srcBlob,
-          srcImg.mimeType || inferImageMimeFromPath(srcImg.name, 'image/jpeg')
-        );
-        if (!srcBlob.type || srcBlob.type === 'application/octet-stream') {
-          srcBlob = new Blob([srcBlob], { type: detectedSrcMime });
-        }
-        const ext = getImageExtensionFromBlob(srcBlob);
-        const fileName = `src-${String(i + 1).padStart(4, '0')}.${ext}`;
-        const relPath = `source-images/${fileName}`;
-        sourcesFolder.file(fileName, srcBlob);
-        sourceIdToZipFile.set(srcImg.id, relPath);
-        sourceImagesMeta.push({
-          id: srcImg.id,
-          name: srcImg.name || fileName,
-          size: srcImg.size || srcBlob.size || 0,
-          mimeType: detectedSrcMime,
-          createdAt: srcImg.createdAt || Date.now(),
-          file: relPath
-        });
+      if (activeDb.isServerAdapter) {
+        const state = await ensureServerStateLoaded(false);
+        capsCount = state.caps.length;
+        boxesCount = state.boxes.length;
+        sourceImagesCount = state.sourceImages.length;
+        const res = await serverApiFetch('/api/export-zip');
+        zipBlob = await res.blob();
+      } else {
+        const built = await buildZipBlobFromDb(activeDb);
+        zipBlob = built.zipBlob;
+        capsCount = built.capsCount;
+        boxesCount = built.boxesCount;
+        sourceImagesCount = built.sourceImagesCount;
       }
 
-      const metadataList = [];
-      for (let i = 0; i < allCaps.length; i++) {
-        const cap = allCaps[i];
-        const { id, imageBlob, image, color, sourceFileHandle, ...rest } = cap;
-        let imageFileName = null;
-        const resolvedBlob = resolveCapExportBlob(cap);
-
-        if (resolvedBlob) {
-          const ext = getImageExtensionFromBlob(resolvedBlob);
-          const num = String(i + 1).padStart(4, '0');
-          imageFileName = `cap-${num}.${ext}`;
-          capsFolder.file(imageFileName, resolvedBlob);
-        }
-
-        const createdAt = rest.createdAt || Date.now();
-        metadataList.push({
-          colors: getCapColors(cap),
-          ocrText: rest.ocrText || '',
-          notes: rest.notes || '',
-          tags: Array.isArray(rest.tags) ? rest.tags : [],
-          sourceImagePath: rest.sourceImagePath || '',
-          sourceImageFile: rest.sourceImageId ? (sourceIdToZipFile.get(rest.sourceImageId) || null) : null,
-          boxId: (rest.boxId != null && validBoxIds.has(rest.boxId)) ? rest.boxId : null,
-          createdAt: createdAt,
-          updatedAt: rest.updatedAt || createdAt,
-          imageFile: imageFileName ? `caps/${imageFileName}` : null
-        });
-      }
-
-      zip.file("metadata.json", JSON.stringify({
-        version: 4,
-        caps: metadataList,
-        sourceImages: sourceImagesMeta,
-        boxes: boxesMeta
-      }, null, 2));
-
-      const zipBlob = await zip.generateAsync({ type: "blob" });
       if (saveFileHandle) {
         const writable = await saveFileHandle.createWritable();
         await writable.write(zipBlob);
@@ -5728,7 +6390,7 @@
 
       if (progressEl) {
         const savedLabel = saveFileHandle && saveFileHandle.name ? saveFileHandle.name : defaultFileName;
-        progressEl.textContent = `✅ Zapisano ZIP (${savedLabel}): ${metadataList.length} kapsli, ${boxesMeta.length} pudełek, ${sourceImagesMeta.length} kopii obrazów (cała baza).`;
+        progressEl.textContent = `✅ Zapisano ZIP (${savedLabel}): ${capsCount} kapsli, ${boxesCount} pudełek, ${sourceImagesCount} kopii obrazów (cała baza).`;
       }
     } catch (err) {
       console.error("Błąd eksportu ZIP:", err);
@@ -5750,6 +6412,34 @@
       if (!activeDb) {
         throw new Error("Baza danych Dexie nie jest dostępna.");
       }
+
+      if (activeDb.isServerAdapter) {
+        const existingCount = await activeDb.caps.count();
+        if (existingCount > 0) {
+          const confirmed = confirm(
+            `Otwarcie pliku ZIP zastąpi wszystkie obecnie zapisane na serwerze kapsle (${existingCount}) danymi z archiwum. Kontynuować?`
+          );
+          if (!confirmed) return;
+        }
+
+        const form = new FormData();
+        form.append('file', file, file.name || 'import.zip');
+        const res = await serverApiFetch('/api/import-zip?mode=replace', {
+          method: 'POST',
+          body: form
+        });
+        const result = await res.json();
+        await ensureServerStateLoaded(true);
+
+        selectedCapIds.clear();
+        lastSelectedCapId = null;
+        activeTagFilters.clear();
+        activeColorFilters.clear();
+        alert(`Zastąpiono katalog na serwerze z archiwum ZIP. Wczytano kapsle: ${result.capsCount}, pudełka: ${result.boxesCount}, kopie obrazów: ${result.sourceImagesCount}!`);
+        await renderCatalog();
+        return;
+      }
+
       if (typeof JSZip === 'undefined') {
         throw new Error("Biblioteka JSZip nie została załadowana.");
       }

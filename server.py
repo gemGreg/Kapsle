@@ -1,0 +1,1266 @@
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import io
+import json
+import os
+import secrets
+import sqlite3
+import threading
+import time
+import urllib.error
+import urllib.request
+import uuid
+import zipfile
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from google.auth.transport import Request as GoogleAuthRequest
+from google.auth.transport import Response as GoogleAuthResponse
+from google.oauth2 import id_token as google_id_token
+from pydantic import BaseModel
+
+BASE_DIR = Path(__file__).resolve().parent
+DATA_DIR = Path(os.environ.get("KAPSLE_DATA_DIR", BASE_DIR / "data")).resolve()
+MEDIA_DIR = (DATA_DIR / "media").resolve()
+DB_PATH = (DATA_DIR / "kapsle.db").resolve()
+SESSION_SECRET_PATH = (DATA_DIR / ".session_secret").resolve()
+INDEX_HTML_PATH = (BASE_DIR / "kapsle.html").resolve()
+
+
+def _load_dotenv(env_path: Path) -> None:
+    if not env_path.is_file():
+        return
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        if key and key not in os.environ:
+            os.environ[key] = value
+
+
+_load_dotenv(BASE_DIR / ".env")
+
+GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
+ALLOWED_EMAILS: set[str] = {
+    item.strip().lower()
+    for item in os.environ.get("ALLOWED_EMAILS", "").split(",")
+    if item.strip()
+}
+SESSION_COOKIE_NAME = "kapsle_session"
+SESSION_TTL_SECONDS = int(os.environ.get("SESSION_TTL_SECONDS", str(30 * 24 * 3600)))
+
+_db_lock = threading.RLock()
+
+
+def _ensure_dirs_and_secret() -> bytes:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+
+    env_secret = os.environ.get("SESSION_SECRET", "").strip()
+    if env_secret:
+        return env_secret.encode("utf-8")
+
+    if SESSION_SECRET_PATH.is_file():
+        stored = SESSION_SECRET_PATH.read_text(encoding="utf-8").strip()
+        if stored:
+            return stored.encode("utf-8")
+
+    generated = secrets.token_hex(32)
+    SESSION_SECRET_PATH.write_text(generated, encoding="utf-8")
+    try:
+        os.chmod(SESSION_SECRET_PATH, 0o600)
+    except OSError:
+        pass
+    return generated.encode("utf-8")
+
+
+SESSION_SECRET = _ensure_dirs_and_secret()
+
+
+class _UrllibGoogleResponse(GoogleAuthResponse):
+    def __init__(self, status: int, headers: dict[str, str], data: bytes) -> None:
+        self._status = status
+        self._headers = {k.lower(): v for k, v in headers.items()}
+        self._data = data
+
+    @property
+    def status(self) -> int:
+        return self._status
+
+    @property
+    def headers(self) -> dict[str, str]:
+        return self._headers
+
+    @property
+    def data(self) -> bytes:
+        return self._data
+
+
+class _UrllibGoogleRequest(GoogleAuthRequest):
+    """Transport kompatybilny z google-auth bez wymagania opcjonalnego pakietu requests."""
+
+    def __call__(
+        self,
+        url: str,
+        method: str = "GET",
+        body: bytes | None = None,
+        headers: dict[str, str] | None = None,
+        timeout: float | None = None,
+        **kwargs: Any,
+    ) -> _UrllibGoogleResponse:
+        req = urllib.request.Request(url, data=body, headers=headers or {}, method=method)
+        effective_timeout = timeout if timeout is not None else 15
+        try:
+            with urllib.request.urlopen(req, timeout=effective_timeout) as resp:
+                return _UrllibGoogleResponse(resp.status, dict(resp.headers.items()), resp.read())
+        except urllib.error.HTTPError as err:
+            return _UrllibGoogleResponse(err.code, dict(err.headers.items()), err.read())
+
+
+def _get_google_request() -> GoogleAuthRequest:
+    try:
+        from google.auth.transport import requests as google_requests  # type: ignore
+
+        return google_requests.Request()
+    except Exception:
+        return _UrllibGoogleRequest()
+
+
+@contextmanager
+def get_db():
+    conn = sqlite3.connect(DB_PATH, timeout=30.0, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def init_db() -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+    with _db_lock, get_db() as conn:
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                email TEXT NOT NULL UNIQUE,
+                name TEXT NOT NULL DEFAULT '',
+                picture TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL,
+                last_login_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS boxes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                name TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_boxes_user_name ON boxes(user_id, name);
+
+            CREATE TABLE IF NOT EXISTS source_images (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                name TEXT NOT NULL,
+                mime_type TEXT NOT NULL,
+                size INTEGER NOT NULL,
+                file_path TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_source_images_user ON source_images(user_id);
+
+            CREATE TABLE IF NOT EXISTS caps (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                image_path TEXT,
+                image_mime TEXT,
+                colors_json TEXT NOT NULL DEFAULT '[]',
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                ocr_text TEXT NOT NULL DEFAULT '',
+                notes TEXT NOT NULL DEFAULT '',
+                source_image_path TEXT NOT NULL DEFAULT '',
+                source_image_id INTEGER REFERENCES source_images(id) ON DELETE SET NULL,
+                box_id INTEGER REFERENCES boxes(id) ON DELETE SET NULL,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_caps_user ON caps(user_id);
+            CREATE INDEX IF NOT EXISTS idx_caps_user_box ON caps(user_id, box_id);
+            """
+        )
+
+
+def _now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def _b64url_encode(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _b64url_decode(val: str) -> bytes:
+    padding = "=" * (-len(val) % 4)
+    return base64.urlsafe_b64decode(val + padding)
+
+
+def _create_session_token(user_id: int) -> str:
+    payload = {"uid": user_id, "exp": int(time.time()) + SESSION_TTL_SECONDS}
+    payload_b64 = _b64url_encode(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
+    sig = hmac.new(SESSION_SECRET, payload_b64.encode("ascii"), hashlib.sha256).digest()
+    return f"{payload_b64}.{_b64url_encode(sig)}"
+
+
+def _verify_session_token(token: str) -> int | None:
+    if not token or "." not in token:
+        return None
+    try:
+        payload_b64, sig_b64 = token.split(".", 1)
+        expected_sig = hmac.new(SESSION_SECRET, payload_b64.encode("ascii"), hashlib.sha256).digest()
+        provided_sig = _b64url_decode(sig_b64)
+        if not hmac.compare_digest(expected_sig, provided_sig):
+            return None
+        payload = json.loads(_b64url_decode(payload_b64).decode("utf-8"))
+        if int(payload.get("exp", 0)) < int(time.time()):
+            return None
+        uid = payload.get("uid")
+        return int(uid) if uid is not None else None
+    except Exception:
+        return None
+
+
+def _is_https_request(request: Request) -> bool:
+    proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+    return request.url.scheme == "https" or proto == "https"
+
+
+def _detect_image_mime(raw: bytes, fallback_mime: str = "image/webp", filename: str | None = None) -> str:
+    if len(raw) >= 3 and raw[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if len(raw) >= 4 and raw[:4] == b"\x89PNG":
+        return "image/png"
+    if len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return "image/webp"
+    if len(raw) >= 4 and raw[:4] == b"GIF8":
+        return "image/gif"
+    lower = (filename or "").lower()
+    if lower.endswith(".png"):
+        return "image/png"
+    if lower.endswith(".jpg") or lower.endswith(".jpeg"):
+        return "image/jpeg"
+    if lower.endswith(".webp"):
+        return "image/webp"
+    if lower.endswith(".gif"):
+        return "image/gif"
+    return fallback_mime or "image/webp"
+
+
+def _ext_from_mime(mime: str) -> str:
+    m = (mime or "").lower()
+    if "png" in m:
+        return ".png"
+    if "jpeg" in m or "jpg" in m:
+        return ".jpg"
+    if "gif" in m:
+        return ".gif"
+    if "webp" in m:
+        return ".webp"
+    return ".bin"
+
+
+def _safe_media_path(rel_path: str) -> Path | None:
+    if not rel_path:
+        return None
+    candidate = (MEDIA_DIR / rel_path).resolve()
+    try:
+        candidate.relative_to(MEDIA_DIR)
+    except ValueError:
+        return None
+    return candidate
+
+
+def _save_media_bytes(user_id: int, subdir: str, raw: bytes, mime_type: str) -> tuple[str, str]:
+    detected_mime = _detect_image_mime(raw, fallback_mime=mime_type)
+    ext = _ext_from_mime(detected_mime)
+    rel_path = f"{user_id}/{subdir}/{uuid.uuid4().hex}{ext}"
+    abs_path = (MEDIA_DIR / rel_path).resolve()
+    abs_path.relative_to(MEDIA_DIR)
+    abs_path.parent.mkdir(parents=True, exist_ok=True)
+    abs_path.write_bytes(raw)
+    return rel_path, detected_mime
+
+
+def _delete_media_file(rel_path: str | None) -> None:
+    if not rel_path:
+        return
+    abs_path = _safe_media_path(rel_path)
+    if abs_path and abs_path.is_file():
+        try:
+            abs_path.unlink()
+        except OSError:
+            pass
+
+
+def _normalize_str_list(raw: Any) -> list[str]:
+    if isinstance(raw, str):
+        items = raw.replace("/", ",").split(",")
+    elif isinstance(raw, list):
+        items = [str(x) for x in raw]
+    else:
+        return []
+    seen: list[str] = []
+    seen_set: set[str] = set()
+    for item in items:
+        clean = item.strip().lower()
+        if clean and clean not in seen_set:
+            seen_set.add(clean)
+            seen.append(clean)
+    return seen
+
+
+def _serialize_cap(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "colors": json.loads(row["colors_json"] or "[]"),
+        "tags": json.loads(row["tags_json"] or "[]"),
+        "ocrText": row["ocr_text"] or "",
+        "notes": row["notes"] or "",
+        "sourceImagePath": row["source_image_path"] or "",
+        "sourceImageId": row["source_image_id"],
+        "boxId": row["box_id"],
+        "createdAt": row["created_at"],
+        "updatedAt": row["updated_at"],
+        "imageUrl": f"/api/media/caps/{row['id']}" if row["image_path"] else None,
+    }
+
+
+def _serialize_box(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "createdAt": row["created_at"],
+        "updatedAt": row["updated_at"],
+    }
+
+
+def _serialize_source_image(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "mimeType": row["mime_type"],
+        "size": row["size"],
+        "createdAt": row["created_at"],
+        "url": f"/api/media/sources/{row['id']}",
+    }
+
+
+def _resolve_session_user(request: Request) -> dict[str, Any] | None:
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+    if not token:
+        return None
+    user_id = _verify_session_token(token)
+    if user_id is None:
+        return None
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT id, email, name, picture FROM users WHERE id = ?",
+            (user_id,),
+        ).fetchone()
+    if not row:
+        return None
+    email = str(row["email"]).strip().lower()
+    if not ALLOWED_EMAILS or email not in ALLOWED_EMAILS:
+        return None
+    return {
+        "id": row["id"],
+        "email": email,
+        "name": row["name"] or email,
+        "picture": row["picture"] or "",
+    }
+
+
+def require_user(request: Request) -> dict[str, Any]:
+    user = _resolve_session_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="Wymagane logowanie kontem Google.")
+    return user
+
+
+app = FastAPI(title="Katalog i Analizator Kapsli")
+
+
+@app.on_event("startup")
+def on_startup() -> None:
+    init_db()
+
+
+class GoogleLoginPayload(BaseModel):
+    credential: str
+
+
+class BoxPayload(BaseModel):
+    name: str
+
+
+class CapUpdatePayload(BaseModel):
+    colors: list[str] | None = None
+    tags: list[str] | None = None
+    ocrText: str | None = None
+    notes: str | None = None
+    sourceImagePath: str | None = None
+    sourceImageId: int | None = None
+    boxId: int | None = None
+
+
+class BulkUpdateCapsPayload(BaseModel):
+    ids: list[int]
+    op: str
+    values: list[str] | None = None
+    boxId: int | None = None
+
+
+class BulkDeleteCapsPayload(BaseModel):
+    ids: list[int]
+
+
+class BulkPutCapItem(BaseModel):
+    id: int
+    colors: list[str] = []
+    tags: list[str] = []
+    ocrText: str = ""
+    notes: str = ""
+    sourceImagePath: str = ""
+    sourceImageId: int | None = None
+    boxId: int | None = None
+
+
+class BulkPutCapsPayload(BaseModel):
+    caps: list[BulkPutCapItem]
+
+
+@app.get("/")
+def serve_index() -> FileResponse:
+    if not INDEX_HTML_PATH.is_file():
+        raise HTTPException(status_code=404, detail="Brak pliku kapsle.html")
+    return FileResponse(
+        INDEX_HTML_PATH,
+        media_type="text/html; charset=utf-8",
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
+@app.get("/api/auth/me")
+def get_auth_status(request: Request) -> dict[str, Any]:
+    user = _resolve_session_user(request)
+    return {
+        "authenticated": user is not None,
+        "user": user,
+        "googleClientId": GOOGLE_CLIENT_ID,
+        "allowlistConfigured": len(ALLOWED_EMAILS) > 0,
+    }
+
+
+@app.post("/api/auth/google")
+def login_with_google(payload: GoogleLoginPayload, request: Request, response: Response) -> dict[str, Any]:
+    if not GOOGLE_CLIENT_ID:
+        raise HTTPException(status_code=503, detail="Serwer nie ma skonfigurowanego GOOGLE_CLIENT_ID.")
+    if not ALLOWED_EMAILS:
+        raise HTTPException(status_code=403, detail="Lista dozwolonych adresów email (ALLOWED_EMAILS) jest pusta.")
+
+    try:
+        idinfo = google_id_token.verify_oauth2_token(
+            payload.credential,
+            _get_google_request(),
+            GOOGLE_CLIENT_ID,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=401, detail=f"Nieprawidłowy token Google: {exc}") from exc
+
+    if idinfo.get("iss") not in ("accounts.google.com", "https://accounts.google.com"):
+        raise HTTPException(status_code=401, detail="Nieprawidłowy wystawca tokenu Google.")
+    if not idinfo.get("email_verified"):
+        raise HTTPException(status_code=403, detail="Adres email konta Google nie jest zweryfikowany.")
+
+    email = str(idinfo.get("email") or "").strip().lower()
+    if not email or email not in ALLOWED_EMAILS:
+        raise HTTPException(status_code=403, detail=f"Konto {email or '(brak email)'} nie ma dostępu do tej aplikacji.")
+
+    name = str(idinfo.get("name") or email).strip()
+    picture = str(idinfo.get("picture") or "").strip()
+    now = _now_ms()
+
+    with _db_lock, get_db() as conn:
+        existing = conn.execute("SELECT id FROM users WHERE email = ?", (email,)).fetchone()
+        if existing:
+            user_id = int(existing["id"])
+            conn.execute(
+                "UPDATE users SET name = ?, picture = ?, last_login_at = ? WHERE id = ?",
+                (name, picture, now, user_id),
+            )
+        else:
+            cur = conn.execute(
+                "INSERT INTO users (email, name, picture, created_at, last_login_at) VALUES (?, ?, ?, ?, ?)",
+                (email, name, picture, now, now),
+            )
+            user_id = int(cur.lastrowid)
+
+    session_token = _create_session_token(user_id)
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=session_token,
+        max_age=SESSION_TTL_SECONDS,
+        httponly=True,
+        samesite="lax",
+        secure=_is_https_request(request),
+        path="/",
+    )
+    return {
+        "authenticated": True,
+        "user": {"id": user_id, "email": email, "name": name, "picture": picture},
+    }
+
+
+@app.post("/api/auth/logout")
+def logout(response: Response) -> dict[str, Any]:
+    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    return {"ok": True}
+
+
+@app.get("/api/state")
+def get_user_state(user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+    uid = user["id"]
+    with get_db() as conn:
+        cap_rows = conn.execute("SELECT * FROM caps WHERE user_id = ? ORDER BY id ASC", (uid,)).fetchall()
+        box_rows = conn.execute("SELECT * FROM boxes WHERE user_id = ? ORDER BY id ASC", (uid,)).fetchall()
+        src_rows = conn.execute("SELECT * FROM source_images WHERE user_id = ? ORDER BY id ASC", (uid,)).fetchall()
+
+    return {
+        "caps": [_serialize_cap(r) for r in cap_rows],
+        "boxes": [_serialize_box(r) for r in box_rows],
+        "sourceImages": [_serialize_source_image(r) for r in src_rows],
+    }
+
+
+@app.get("/api/media/caps/{cap_id}")
+def get_cap_image(cap_id: int, user: dict[str, Any] = Depends(require_user)) -> FileResponse:
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT image_path, image_mime FROM caps WHERE id = ? AND user_id = ?",
+            (cap_id, user["id"]),
+        ).fetchone()
+    if not row or not row["image_path"]:
+        raise HTTPException(status_code=404, detail="Nie znaleziono obrazu kapsla.")
+    abs_path = _safe_media_path(row["image_path"])
+    if not abs_path or not abs_path.is_file():
+        raise HTTPException(status_code=404, detail="Plik obrazu kapsla nie istnieje.")
+    return FileResponse(
+        abs_path,
+        media_type=row["image_mime"] or "image/webp",
+        headers={"Cache-Control": "private, max-age=86400"},
+    )
+
+
+@app.get("/api/media/sources/{source_id}")
+def get_source_image(source_id: int, user: dict[str, Any] = Depends(require_user)) -> FileResponse:
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT file_path, mime_type FROM source_images WHERE id = ? AND user_id = ?",
+            (source_id, user["id"]),
+        ).fetchone()
+    if not row or not row["file_path"]:
+        raise HTTPException(status_code=404, detail="Nie znaleziono kopii obrazu.")
+    abs_path = _safe_media_path(row["file_path"])
+    if not abs_path or not abs_path.is_file():
+        raise HTTPException(status_code=404, detail="Plik kopii obrazu nie istnieje.")
+    return FileResponse(
+        abs_path,
+        media_type=row["mime_type"] or "image/jpeg",
+        headers={"Cache-Control": "private, max-age=86400"},
+    )
+
+
+@app.post("/api/source-images")
+async def create_source_image(
+    file: UploadFile = File(...),
+    name: str = Form(""),
+    createdAt: int | None = Form(None),
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Pusty plik obrazu.")
+
+    uid = user["id"]
+    display_name = (name or file.filename or "source-image").strip()
+    rel_path, detected_mime = _save_media_bytes(uid, "sources", raw, file.content_type or "image/jpeg")
+    created_ms = createdAt if createdAt is not None else _now_ms()
+
+    with _db_lock, get_db() as conn:
+        cur = conn.execute(
+            "INSERT INTO source_images (user_id, name, mime_type, size, file_path, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (uid, display_name, detected_mime, len(raw), rel_path, created_ms),
+        )
+        new_id = int(cur.lastrowid)
+        row = conn.execute("SELECT * FROM source_images WHERE id = ?", (new_id,)).fetchone()
+    return _serialize_source_image(row)
+
+
+@app.delete("/api/source-images/{source_id}")
+def delete_source_image(source_id: int, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+    uid = user["id"]
+    now = _now_ms()
+    with _db_lock, get_db() as conn:
+        row = conn.execute(
+            "SELECT id, file_path FROM source_images WHERE id = ? AND user_id = ?",
+            (source_id, uid),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Nie znaleziono kopii obrazu.")
+        conn.execute(
+            "UPDATE caps SET source_image_id = NULL, updated_at = ? WHERE user_id = ? AND source_image_id = ?",
+            (now, uid, source_id),
+        )
+        conn.execute("DELETE FROM source_images WHERE id = ? AND user_id = ?", (source_id, uid))
+        file_path = row["file_path"]
+    _delete_media_file(file_path)
+    return {"ok": True}
+
+
+def _validate_user_fk(conn: sqlite3.Connection, table: str, row_id: int | None, user_id: int) -> int | None:
+    if row_id is None:
+        return None
+    row = conn.execute(f"SELECT id FROM {table} WHERE id = ? AND user_id = ?", (row_id, user_id)).fetchone()
+    return int(row["id"]) if row else None
+
+
+@app.post("/api/caps/batch")
+async def create_caps_batch(
+    metadata: str = Form(...),
+    images: list[UploadFile] = File(default=[]),
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    try:
+        items = json.loads(metadata)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=400, detail=f"Nieprawidłowy JSON metadanych: {exc}") from exc
+    if not isinstance(items, list):
+        raise HTTPException(status_code=400, detail="Metadane muszą być listą.")
+
+    uid = user["id"]
+    now = _now_ms()
+    saved_files: list[tuple[str, str] | None] = []
+
+    for idx, item in enumerate(items):
+        file_idx = item.get("fileIndex")
+        if file_idx is not None and 0 <= int(file_idx) < len(images):
+            upload = images[int(file_idx)]
+            raw = await upload.read()
+            if raw:
+                saved_files.append(_save_media_bytes(uid, "caps", raw, upload.content_type or "image/webp"))
+            else:
+                saved_files.append(None)
+        elif idx < len(images) and item.get("hasImage", True):
+            raw = await images[idx].read()
+            if raw:
+                saved_files.append(_save_media_bytes(uid, "caps", raw, images[idx].content_type or "image/webp"))
+            else:
+                saved_files.append(None)
+        else:
+            saved_files.append(None)
+
+    created_caps: list[dict[str, Any]] = []
+    with _db_lock, get_db() as conn:
+        for idx, item in enumerate(items):
+            img_info = saved_files[idx]
+            img_path = img_info[0] if img_info else None
+            img_mime = img_info[1] if img_info else None
+            src_id = _validate_user_fk(conn, "source_images", item.get("sourceImageId"), uid)
+            box_id = _validate_user_fk(conn, "boxes", item.get("boxId"), uid)
+            created_ms = int(item.get("createdAt") or now)
+            updated_ms = int(item.get("updatedAt") or created_ms)
+
+            cur = conn.execute(
+                """
+                INSERT INTO caps (
+                    user_id, image_path, image_mime, colors_json, tags_json,
+                    ocr_text, notes, source_image_path, source_image_id, box_id,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    uid,
+                    img_path,
+                    img_mime,
+                    json.dumps(_normalize_str_list(item.get("colors", []))),
+                    json.dumps(_normalize_str_list(item.get("tags", []))),
+                    str(item.get("ocrText") or ""),
+                    str(item.get("notes") or ""),
+                    str(item.get("sourceImagePath") or ""),
+                    src_id,
+                    box_id,
+                    created_ms,
+                    updated_ms,
+                ),
+            )
+            row = conn.execute("SELECT * FROM caps WHERE id = ?", (int(cur.lastrowid),)).fetchone()
+            created_caps.append(_serialize_cap(row))
+
+    return {"caps": created_caps}
+
+
+@app.put("/api/caps/{cap_id}")
+def update_cap(cap_id: int, payload: CapUpdatePayload, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+    uid = user["id"]
+    now = _now_ms()
+    with _db_lock, get_db() as conn:
+        row = conn.execute("SELECT * FROM caps WHERE id = ? AND user_id = ?", (cap_id, uid)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Nie znaleziono kapsla.")
+
+        fields_set = payload.model_fields_set
+        colors = _normalize_str_list(payload.colors) if "colors" in fields_set else json.loads(row["colors_json"] or "[]")
+        tags = _normalize_str_list(payload.tags) if "tags" in fields_set else json.loads(row["tags_json"] or "[]")
+        ocr_text = (payload.ocrText or "") if "ocrText" in fields_set else (row["ocr_text"] or "")
+        notes = (payload.notes or "") if "notes" in fields_set else (row["notes"] or "")
+        source_path = (payload.sourceImagePath or "") if "sourceImagePath" in fields_set else (row["source_image_path"] or "")
+        source_id = _validate_user_fk(conn, "source_images", payload.sourceImageId, uid) if "sourceImageId" in fields_set else row["source_image_id"]
+        box_id = _validate_user_fk(conn, "boxes", payload.boxId, uid) if "boxId" in fields_set else row["box_id"]
+
+        conn.execute(
+            """
+            UPDATE caps
+            SET colors_json = ?, tags_json = ?, ocr_text = ?, notes = ?,
+                source_image_path = ?, source_image_id = ?, box_id = ?, updated_at = ?
+            WHERE id = ? AND user_id = ?
+            """,
+            (
+                json.dumps(colors),
+                json.dumps(tags),
+                ocr_text,
+                notes,
+                source_path,
+                source_id,
+                box_id,
+                now,
+                cap_id,
+                uid,
+            ),
+        )
+        updated = conn.execute("SELECT * FROM caps WHERE id = ?", (cap_id,)).fetchone()
+    return _serialize_cap(updated)
+
+
+@app.post("/api/caps/bulk-update")
+def bulk_update_caps(payload: BulkUpdateCapsPayload, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+    uid = user["id"]
+    ids = [int(i) for i in payload.ids]
+    if not ids:
+        return {"updatedCount": 0, "extraCount": 0, "caps": []}
+
+    now = _now_ms()
+    updated_caps: list[dict[str, Any]] = []
+    extra_count = 0
+
+    with _db_lock, get_db() as conn:
+        target_box_id = None
+        if payload.op == "set_box":
+            if payload.boxId is not None:
+                target_box_id = _validate_user_fk(conn, "boxes", payload.boxId, uid)
+                if target_box_id is None:
+                    raise HTTPException(status_code=404, detail="Docelowe pudełko nie istnieje.")
+
+        placeholders = ",".join("?" for _ in ids)
+        rows = conn.execute(
+            f"SELECT * FROM caps WHERE user_id = ? AND id IN ({placeholders})",
+            (uid, *ids),
+        ).fetchall()
+
+        incoming_vals = _normalize_str_list(payload.values or [])
+
+        for row in rows:
+            changed = False
+            colors = json.loads(row["colors_json"] or "[]")
+            tags = json.loads(row["tags_json"] or "[]")
+            box_id = row["box_id"]
+
+            if payload.op == "add_tags" and incoming_vals:
+                merged = list(dict.fromkeys([*tags, *incoming_vals]))
+                if len(merged) != len(tags) or merged != tags:
+                    tags = merged
+                    changed = True
+            elif payload.op == "add_colors" and incoming_vals:
+                merged = list(dict.fromkeys([*colors, *incoming_vals]))
+                if len(merged) != len(colors) or merged != colors:
+                    colors = merged
+                    changed = True
+            elif payload.op == "set_box":
+                if box_id != target_box_id:
+                    if box_id is not None and target_box_id is not None:
+                        extra_count += 1
+                    box_id = target_box_id
+                    changed = True
+
+            if changed:
+                conn.execute(
+                    "UPDATE caps SET colors_json = ?, tags_json = ?, box_id = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+                    (json.dumps(colors), json.dumps(tags), box_id, now, row["id"], uid),
+                )
+                refreshed = conn.execute("SELECT * FROM caps WHERE id = ?", (row["id"],)).fetchone()
+                updated_caps.append(_serialize_cap(refreshed))
+
+    return {"updatedCount": len(updated_caps), "extraCount": extra_count, "caps": updated_caps}
+
+
+@app.post("/api/caps/bulk-put")
+def bulk_put_caps(payload: BulkPutCapsPayload, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+    uid = user["id"]
+    if not payload.caps:
+        return {"caps": []}
+    now = _now_ms()
+    updated_caps: list[dict[str, Any]] = []
+    with _db_lock, get_db() as conn:
+        for item in payload.caps:
+            existing = conn.execute("SELECT id FROM caps WHERE id = ? AND user_id = ?", (item.id, uid)).fetchone()
+            if not existing:
+                continue
+            source_id = _validate_user_fk(conn, "source_images", item.sourceImageId, uid)
+            box_id = _validate_user_fk(conn, "boxes", item.boxId, uid)
+            conn.execute(
+                """
+                UPDATE caps
+                SET colors_json = ?, tags_json = ?, ocr_text = ?, notes = ?,
+                    source_image_path = ?, source_image_id = ?, box_id = ?, updated_at = ?
+                WHERE id = ? AND user_id = ?
+                """,
+                (
+                    json.dumps(_normalize_str_list(item.colors)),
+                    json.dumps(_normalize_str_list(item.tags)),
+                    item.ocrText or "",
+                    item.notes or "",
+                    item.sourceImagePath or "",
+                    source_id,
+                    box_id,
+                    now,
+                    item.id,
+                    uid,
+                ),
+            )
+            row = conn.execute("SELECT * FROM caps WHERE id = ?", (item.id,)).fetchone()
+            updated_caps.append(_serialize_cap(row))
+    return {"caps": updated_caps}
+
+
+@app.post("/api/caps/bulk-delete")
+def bulk_delete_caps(payload: BulkDeleteCapsPayload, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+    uid = user["id"]
+    ids = [int(i) for i in payload.ids]
+    if not ids:
+        return {"deletedCount": 0}
+
+    paths_to_delete: list[str] = []
+    with _db_lock, get_db() as conn:
+        placeholders = ",".join("?" for _ in ids)
+        rows = conn.execute(
+            f"SELECT id, image_path FROM caps WHERE user_id = ? AND id IN ({placeholders})",
+            (uid, *ids),
+        ).fetchall()
+        paths_to_delete = [r["image_path"] for r in rows if r["image_path"]]
+        conn.execute(
+            f"DELETE FROM caps WHERE user_id = ? AND id IN ({placeholders})",
+            (uid, *ids),
+        )
+
+    for rel_path in paths_to_delete:
+        _delete_media_file(rel_path)
+
+    return {"deletedCount": len(rows)}
+
+
+@app.post("/api/boxes")
+def create_box(payload: BoxPayload, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+    name = payload.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Nazwa pudełka nie może być pusta.")
+    uid = user["id"]
+    now = _now_ms()
+    with _db_lock, get_db() as conn:
+        existing = conn.execute("SELECT id, name FROM boxes WHERE user_id = ?", (uid,)).fetchall()
+        if any(str(b["name"]).strip().lower() == name.lower() for b in existing):
+            raise HTTPException(status_code=409, detail=f"Pudełko o nazwie „{name}” już istnieje.")
+        cur = conn.execute(
+            "INSERT INTO boxes (user_id, name, created_at, updated_at) VALUES (?, ?, ?, ?)",
+            (uid, name, now, now),
+        )
+        row = conn.execute("SELECT * FROM boxes WHERE id = ?", (int(cur.lastrowid),)).fetchone()
+    return _serialize_box(row)
+
+
+@app.put("/api/boxes/{box_id}")
+def rename_box(box_id: int, payload: BoxPayload, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+    name = payload.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Nazwa pudełka nie może być pusta.")
+    uid = user["id"]
+    now = _now_ms()
+    with _db_lock, get_db() as conn:
+        row = conn.execute("SELECT * FROM boxes WHERE id = ? AND user_id = ?", (box_id, uid)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Nie znaleziono pudełka.")
+        existing = conn.execute("SELECT id, name FROM boxes WHERE user_id = ? AND id != ?", (uid, box_id)).fetchall()
+        if any(str(b["name"]).strip().lower() == name.lower() for b in existing):
+            raise HTTPException(status_code=409, detail=f"Pudełko o nazwie „{name}” już istnieje.")
+        conn.execute(
+            "UPDATE boxes SET name = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+            (name, now, box_id, uid),
+        )
+        updated = conn.execute("SELECT * FROM boxes WHERE id = ?", (box_id,)).fetchone()
+    return _serialize_box(updated)
+
+
+@app.delete("/api/boxes/{box_id}")
+def delete_box(box_id: int, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+    uid = user["id"]
+    now = _now_ms()
+    with _db_lock, get_db() as conn:
+        row = conn.execute("SELECT id FROM boxes WHERE id = ? AND user_id = ?", (box_id, uid)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Nie znaleziono pudełka.")
+        conn.execute(
+            "UPDATE caps SET box_id = NULL, updated_at = ? WHERE user_id = ? AND box_id = ?",
+            (now, uid, box_id),
+        )
+        conn.execute("DELETE FROM boxes WHERE id = ? AND user_id = ?", (box_id, uid))
+    return {"ok": True}
+
+
+def _decode_data_url(data_url: str) -> tuple[bytes, str] | None:
+    if not isinstance(data_url, str) or not data_url.startswith("data:") or "," not in data_url:
+        return None
+    header, body = data_url.split(",", 1)
+    mime = header[5:].split(";", 1)[0] or "image/webp"
+    try:
+        if ";base64" in header:
+            raw = base64.b64decode(body)
+        else:
+            raw = urllib.request.unquote(body).encode("utf-8")
+        return raw, mime
+    except Exception:
+        return None
+
+
+def _clear_user_collection(conn: sqlite3.Connection, user_id: int) -> list[str]:
+    cap_paths = [
+        r["image_path"]
+        for r in conn.execute("SELECT image_path FROM caps WHERE user_id = ?", (user_id,)).fetchall()
+        if r["image_path"]
+    ]
+    src_paths = [
+        r["file_path"]
+        for r in conn.execute("SELECT file_path FROM source_images WHERE user_id = ?", (user_id,)).fetchall()
+        if r["file_path"]
+    ]
+    conn.execute("DELETE FROM caps WHERE user_id = ?", (user_id,))
+    conn.execute("DELETE FROM source_images WHERE user_id = ?", (user_id,))
+    conn.execute("DELETE FROM boxes WHERE user_id = ?", (user_id,))
+    return [*cap_paths, *src_paths]
+
+
+@app.get("/api/export-zip")
+def export_zip(user: dict[str, Any] = Depends(require_user)) -> StreamingResponse:
+    uid = user["id"]
+    with get_db() as conn:
+        cap_rows = conn.execute("SELECT * FROM caps WHERE user_id = ? ORDER BY id ASC", (uid,)).fetchall()
+        box_rows = conn.execute("SELECT * FROM boxes WHERE user_id = ? ORDER BY id ASC", (uid,)).fetchall()
+        src_rows = conn.execute("SELECT * FROM source_images WHERE user_id = ? ORDER BY id ASC", (uid,)).fetchall()
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        valid_box_ids = {int(b["id"]) for b in box_rows}
+        boxes_meta = [
+            {
+                "id": b["id"],
+                "name": b["name"],
+                "createdAt": b["created_at"],
+                "updatedAt": b["updated_at"],
+            }
+            for b in box_rows
+        ]
+
+        source_id_to_zip: dict[int, str] = {}
+        source_meta: list[dict[str, Any]] = []
+        for idx, s in enumerate(src_rows, start=1):
+            abs_path = _safe_media_path(s["file_path"])
+            if not abs_path or not abs_path.is_file():
+                continue
+            raw = abs_path.read_bytes()
+            mime = _detect_image_mime(raw, fallback_mime=s["mime_type"] or "image/jpeg", filename=s["name"])
+            ext = _ext_from_mime(mime).lstrip(".")
+            rel_zip = f"source-images/src-{idx:04d}.{ext}"
+            zf.writestr(rel_zip, raw)
+            source_id_to_zip[int(s["id"])] = rel_zip
+            source_meta.append(
+                {
+                    "id": s["id"],
+                    "name": s["name"],
+                    "size": len(raw),
+                    "mimeType": mime,
+                    "createdAt": s["created_at"],
+                    "file": rel_zip,
+                }
+            )
+
+        caps_meta: list[dict[str, Any]] = []
+        for idx, c in enumerate(cap_rows, start=1):
+            image_file = None
+            if c["image_path"]:
+                abs_cap = _safe_media_path(c["image_path"])
+                if abs_cap and abs_cap.is_file():
+                    raw = abs_cap.read_bytes()
+                    mime = _detect_image_mime(raw, fallback_mime=c["image_mime"] or "image/webp")
+                    ext = _ext_from_mime(mime).lstrip(".")
+                    image_file = f"caps/cap-{idx:04d}.{ext}"
+                    zf.writestr(image_file, raw)
+
+            caps_meta.append(
+                {
+                    "colors": json.loads(c["colors_json"] or "[]"),
+                    "ocrText": c["ocr_text"] or "",
+                    "notes": c["notes"] or "",
+                    "tags": json.loads(c["tags_json"] or "[]"),
+                    "sourceImagePath": c["source_image_path"] or "",
+                    "sourceImageFile": source_id_to_zip.get(int(c["source_image_id"])) if c["source_image_id"] is not None else None,
+                    "boxId": int(c["box_id"]) if c["box_id"] is not None and int(c["box_id"]) in valid_box_ids else None,
+                    "createdAt": c["created_at"],
+                    "updatedAt": c["updated_at"],
+                    "imageFile": image_file,
+                }
+            )
+
+        zf.writestr(
+            "metadata.json",
+            json.dumps(
+                {
+                    "version": 4,
+                    "caps": caps_meta,
+                    "sourceImages": source_meta,
+                    "boxes": boxes_meta,
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+        )
+
+    buf.seek(0)
+    filename = f"katalog-kapsli-{time.strftime('%Y-%m-%d')}.zip"
+    return StreamingResponse(
+        buf,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.post("/api/import-zip")
+async def import_zip(
+    file: UploadFile = File(...),
+    mode: str = Query("replace", pattern="^(replace|merge)$"),
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    raw_zip = await file.read()
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(raw_zip))
+    except zipfile.BadZipFile as exc:
+        raise HTTPException(status_code=400, detail="Nieprawidłowy plik archiwum ZIP.") from exc
+
+    with zf:
+        if "metadata.json" not in zf.namelist():
+            raise HTTPException(status_code=400, detail="W archiwum ZIP brakuje pliku metadata.json.")
+        try:
+            parsed = json.loads(zf.read("metadata.json").decode("utf-8"))
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Nieprawidłowy plik metadata.json: {exc}") from exc
+
+        cap_records = parsed if isinstance(parsed, list) else parsed.get("caps")
+        if not isinstance(cap_records, list):
+            raise HTTPException(status_code=400, detail="Nieprawidłowa struktura pliku metadata.json.")
+
+        src_records = [] if isinstance(parsed, list) else (parsed.get("sourceImages") or [])
+        box_records = [] if isinstance(parsed, list) else (parsed.get("boxes") or [])
+        uid = user["id"]
+        now = _now_ms()
+
+        zip_members = {name.replace("\\", "/").lstrip("/"): name for name in zf.namelist()}
+
+        prepared_sources: list[dict[str, Any]] = []
+        zip_path_to_src_idx: dict[str, int] = {}
+        for s_item in src_records:
+            if not isinstance(s_item, dict) or not s_item.get("file"):
+                continue
+            norm_path = str(s_item["file"]).replace("\\", "/").lstrip("/")
+            member_name = zip_members.get(norm_path) or zip_members.get(f"source-images/{norm_path}")
+            if not member_name:
+                continue
+            raw = zf.read(member_name)
+            fallback_mime = s_item.get("mimeType") or "image/jpeg"
+            rel_path, detected_mime = _save_media_bytes(uid, "sources", raw, fallback_mime)
+            idx = len(prepared_sources)
+            prepared_sources.append(
+                {
+                    "name": s_item.get("name") or norm_path,
+                    "mime_type": detected_mime,
+                    "size": len(raw),
+                    "file_path": rel_path,
+                    "created_at": int(s_item.get("createdAt") or now),
+                }
+            )
+            zip_path_to_src_idx[norm_path] = idx
+
+        prepared_boxes: list[dict[str, Any]] = []
+        old_box_id_to_idx: dict[Any, int] = {}
+        for b_item in box_records:
+            if not isinstance(b_item, dict):
+                continue
+            name = str(b_item.get("name") or "").strip()
+            if not name:
+                continue
+            idx = len(prepared_boxes)
+            created_ms = int(b_item.get("createdAt") or now)
+            prepared_boxes.append(
+                {
+                    "name": name,
+                    "created_at": created_ms,
+                    "updated_at": int(b_item.get("updatedAt") or created_ms),
+                }
+            )
+            if b_item.get("id") is not None:
+                old_box_id_to_idx[b_item["id"]] = idx
+
+        prepared_caps: list[dict[str, Any]] = []
+        for c_item in cap_records:
+            if not isinstance(c_item, dict):
+                continue
+            img_path = None
+            img_mime = None
+            if c_item.get("imageFile"):
+                norm_cap_path = str(c_item["imageFile"]).replace("\\", "/").lstrip("/")
+                member_name = zip_members.get(norm_cap_path) or zip_members.get(f"caps/{norm_cap_path}")
+                if member_name:
+                    raw_cap = zf.read(member_name)
+                    if raw_cap:
+                        img_path, img_mime = _save_media_bytes(uid, "caps", raw_cap, "image/webp")
+            elif isinstance(c_item.get("image"), str) and c_item["image"].startswith("data:"):
+                decoded = _decode_data_url(c_item["image"])
+                if decoded:
+                    img_path, img_mime = _save_media_bytes(uid, "caps", decoded[0], decoded[1])
+
+            src_idx = None
+            if c_item.get("sourceImageFile"):
+                norm_src = str(c_item["sourceImageFile"]).replace("\\", "/").lstrip("/")
+                if norm_src in zip_path_to_src_idx:
+                    src_idx = zip_path_to_src_idx[norm_src]
+                elif f"source-images/{norm_src}" in zip_path_to_src_idx:
+                    src_idx = zip_path_to_src_idx[f"source-images/{norm_src}"]
+
+            box_idx = old_box_id_to_idx.get(c_item.get("boxId")) if c_item.get("boxId") is not None else None
+            raw_colors = c_item.get("colors") if isinstance(c_item.get("colors"), list) else c_item.get("color", [])
+            created_ms = int(c_item.get("createdAt") or now)
+
+            prepared_caps.append(
+                {
+                    "image_path": img_path,
+                    "image_mime": img_mime,
+                    "colors_json": json.dumps(_normalize_str_list(raw_colors)),
+                    "tags_json": json.dumps(_normalize_str_list(c_item.get("tags", []))),
+                    "ocr_text": str(c_item.get("ocrText") or ""),
+                    "notes": str(c_item.get("notes") or ""),
+                    "source_image_path": str(c_item.get("sourceImagePath") or ""),
+                    "src_idx": src_idx,
+                    "box_idx": box_idx,
+                    "created_at": created_ms,
+                    "updated_at": int(c_item.get("updatedAt") or created_ms),
+                }
+            )
+
+    old_files_to_remove: list[str] = []
+    with _db_lock, get_db() as conn:
+        if mode == "replace":
+            old_files_to_remove = _clear_user_collection(conn, uid)
+
+        existing_box_by_lower: dict[str, int] = {
+            str(r["name"]).strip().lower(): int(r["id"])
+            for r in conn.execute("SELECT id, name FROM boxes WHERE user_id = ?", (uid,)).fetchall()
+        }
+
+        added_src_ids: list[int] = []
+        for s in prepared_sources:
+            cur = conn.execute(
+                "INSERT INTO source_images (user_id, name, mime_type, size, file_path, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (uid, s["name"], s["mime_type"], s["size"], s["file_path"], s["created_at"]),
+            )
+            added_src_ids.append(int(cur.lastrowid))
+
+        added_box_ids: list[int] = []
+        for b in prepared_boxes:
+            key = b["name"].strip().lower()
+            if key in existing_box_by_lower:
+                added_box_ids.append(existing_box_by_lower[key])
+            else:
+                cur = conn.execute(
+                    "INSERT INTO boxes (user_id, name, created_at, updated_at) VALUES (?, ?, ?, ?)",
+                    (uid, b["name"], b["created_at"], b["updated_at"]),
+                )
+                new_box_id = int(cur.lastrowid)
+                existing_box_by_lower[key] = new_box_id
+                added_box_ids.append(new_box_id)
+
+        for c in prepared_caps:
+            src_id = added_src_ids[c["src_idx"]] if c["src_idx"] is not None else None
+            box_id = added_box_ids[c["box_idx"]] if c["box_idx"] is not None else None
+            conn.execute(
+                """
+                INSERT INTO caps (
+                    user_id, image_path, image_mime, colors_json, tags_json,
+                    ocr_text, notes, source_image_path, source_image_id, box_id,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    uid,
+                    c["image_path"],
+                    c["image_mime"],
+                    c["colors_json"],
+                    c["tags_json"],
+                    c["ocr_text"],
+                    c["notes"],
+                    c["source_image_path"],
+                    src_id,
+                    box_id,
+                    c["created_at"],
+                    c["updated_at"],
+                ),
+            )
+
+    for rel_path in old_files_to_remove:
+        _delete_media_file(rel_path)
+
+    return {
+        "capsCount": len(prepared_caps),
+        "boxesCount": len(prepared_boxes),
+        "sourceImagesCount": len(prepared_sources),
+        "mode": mode,
+    }

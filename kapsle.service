@@ -1,0 +1,29 @@
+# Przykładowa jednostka systemd dla serwera Kapsle (Debian 12 + uv + Tailscale Funnel)
+#
+# Instalacja jako usługa systemowa:
+#   1. Skopiuj do /etc/systemd/system/kapsle.service i uzupełnij ścieżki oraz nazwę użytkownika (User=...)
+#   2. Utwórz plik /home/<USER>/Kapsle/.env z zawartością:
+#        GOOGLE_CLIENT_ID=twoj-client-id.apps.googleusercontent.com
+#        ALLOWED_EMAILS=tata@gmail.com,twoj@gmail.com
+#        # Opcjonalnie (inaczej zostanie wygenerowany w data/.session_secret):
+#        # SESSION_SECRET=losowy-dlugi-ciag-hex
+#   3. sudo systemctl daemon-reload
+#   4. sudo systemctl enable --now kapsle
+#   5. tailscale funnel --bg 8090
+
+[Unit]
+Description=Kapsle — Katalog i Analizator Kapsli (FastAPI)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=YOUR_LINUX_USER
+WorkingDirectory=/home/YOUR_LINUX_USER/Kapsle
+EnvironmentFile=-/home/YOUR_LINUX_USER/Kapsle/.env
+ExecStart=/home/YOUR_LINUX_USER/.local/bin/uv run uvicorn server:app --host 127.0.0.1 --port 8090 --proxy-headers --forwarded-allow-ips=127.0.0.1
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
