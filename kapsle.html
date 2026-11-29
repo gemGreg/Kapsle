@@ -1759,14 +1759,12 @@
     if (serverAuthState.authenticated && serverAuthState.user) {
       const cache = await ensureServerStateLoaded(false);
       const serverHasCaps = (cache?.caps?.length || 0) > 0;
-      let alreadyMigrated = false;
-      try {
-        alreadyMigrated = localStorage.getItem(`kapsleMigrated:${serverAuthState.user.email}`) === '1';
-      } catch (_) {}
 
       let migrateBtnHtml = '';
-      if (!serverHasCaps && !alreadyMigrated) {
+      let localCapsCount = 0;
+      if (!serverHasCaps) {
         const localStats = await getLocalMigrationStats();
+        localCapsCount = localStats.caps;
         const hasLocalData = localStats.caps > 0 || localStats.boxes > 0 || localStats.sources > 0;
         if (hasLocalData) {
           migrateBtnHtml = `<button type="button" id="migrateLocalBtn" class="primary" onclick="migrateLocalDataToServer()" title="Wyślij lokalną kolekcję z przeglądarki (IndexedDB) na swoje konto na serwerze">
@@ -1774,6 +1772,10 @@
            </button>`;
         }
       }
+
+      const authBarKey = `${serverAuthState.user.email}|${migrateBtnHtml ? localCapsCount : 'none'}`;
+      if (row.dataset.authBarKey === authBarKey) return;
+      row.dataset.authBarKey = authBarKey;
 
       row.innerHTML = `
         <span class="auth-user-pill">☁️ ${escapeHtml(serverAuthState.user.name || serverAuthState.user.email)} (${escapeHtml(serverAuthState.user.email)})</span>
@@ -1785,6 +1787,8 @@
       `;
       return;
     }
+
+    delete row.dataset.authBarKey;
 
     row.innerHTML = `
       <span class="auth-status-msg">🔒 Tryb lokalny (IndexedDB). Zaloguj się przez Google, aby korzystać z kolekcji na serwerze:</span>
@@ -1913,9 +1917,6 @@
       const result = await res.json();
 
       await ensureServerStateLoaded(true);
-      try {
-        localStorage.setItem(`kapsleMigrated:${serverAuthState.user.email}`, '1');
-      } catch (_) {}
       await refreshAuthBarUi();
       if (progressEl) {
         progressEl.textContent = `✅ Zmigrowano na serwer: ${result.capsCount} kapsli, ${result.boxesCount} pudełek, ${result.sourceImagesCount} kopii obrazów.`;
@@ -1929,7 +1930,7 @@
       console.error('Błąd migracji:', err);
       alert('Nie udało się zmigrować danych na serwer: ' + err.message);
     } finally {
-      if (btn) {
+      if (btn && btn.isConnected) {
         btn.disabled = false;
         await refreshAuthBarUi();
       }
@@ -3525,8 +3526,11 @@
     await updateBackupCountBadge();
     const allCaps = await activeDb.caps.toArray();
     const allBoxes = await activeDb.boxes.toArray();
-    if (storageMode === 'server' && allCaps.length > 0 && document.getElementById('migrateLocalBtn')) {
-      refreshAuthBarUi();
+    if (storageMode === 'server') {
+      const hasMigrateBtn = Boolean(document.getElementById('migrateLocalBtn'));
+      if ((allCaps.length > 0 && hasMigrateBtn) || (allCaps.length === 0 && !hasMigrateBtn)) {
+        refreshAuthBarUi();
+      }
     }
     const boxNameById = new Map(allBoxes.map(b => [b.id, b.name]));
     populateColorSuggestions(allCaps);
