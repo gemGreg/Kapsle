@@ -263,6 +263,10 @@
       align-items: center;
     }
 
+    #toolbarZipRow:has(#batchProgressLabel:empty):has(#zipBackupControls[style*="display: none"]) {
+      display: none;
+    }
+
     .auth-bar {
       display: none;
       align-items: center;
@@ -926,13 +930,13 @@
       </button>
     </div>
 
-    <div class="toolbar-row">
+    <div id="toolbarZipRow" class="toolbar-row">
       <div id="batchProgressLabel" style="font-size:0.95rem; font-weight:600; color:var(--muted);"></div>
 
-      <div class="toolbar-right">
+      <div id="zipBackupControls" class="toolbar-right">
         <button id="exportZipBtn" class="secondary" onclick="exportZipDatabase()" title="Zapisz całą bazę kapsli i kopie obrazów do pliku ZIP (niezależnie od filtrów i zaznaczenia)">📦 Zapisz ZIP</button>
         <input type="file" id="importZipInput" accept=".zip" style="display:none;" onchange="importZipDatabase(event)" />
-        <button class="secondary" onclick="document.getElementById('importZipInput').click()">📂 Otwórz ZIP (zastąp)</button>
+        <button id="importZipBtn" class="secondary" onclick="document.getElementById('importZipInput').click()">📂 Otwórz ZIP (zastąp)</button>
       </div>
     </div>
   </div>
@@ -1717,6 +1721,11 @@
   }
 
   async function refreshAuthBarUi() {
+    const zipControls = document.getElementById('zipBackupControls');
+    if (zipControls) {
+      zipControls.style.display = serverAuthState.authenticated ? 'none' : '';
+    }
+
     const row = document.getElementById('authPanelRow');
     if (!row) return;
 
