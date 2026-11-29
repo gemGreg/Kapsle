@@ -4,7 +4,7 @@
 #   1. Skopiuj do /etc/systemd/system/kapsle.service i uzupełnij ścieżki oraz nazwę użytkownika (User=...)
 #   2. Utwórz plik /home/<USER>/Kapsle/.env z zawartością:
 #        GOOGLE_CLIENT_ID=twoj-client-id.apps.googleusercontent.com
-#        ALLOWED_EMAILS=tata@gmail.com,twoj@gmail.com
+#        ALLOWED_EMAILS=user1@gmail.com,user2@gmail.com
 #        # Opcjonalnie (inaczej zostanie wygenerowany w data/.session_secret):
 #        # SESSION_SECRET=losowy-dlugi-ciag-hex
 #   3. sudo systemctl daemon-reload
