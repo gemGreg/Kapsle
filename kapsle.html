@@ -2489,9 +2489,9 @@
       return url;
     }
     if (cap.imageUrl) {
-      return resolveAbsoluteMediaUrl(cap.imageUrl);
+      return sanitizeMediaUrl(resolveAbsoluteMediaUrl(cap.imageUrl));
     }
-    return cap.image || '';
+    return sanitizeMediaUrl(cap.image || '');
   }
 
   function canvasToCompressedBlob(canvas) {
@@ -3595,18 +3595,19 @@
         syncAllSelectionUis();
       };
 
+      const safeCapId = Number(cap.id);
       const capColors = getCapColors(cap);
       const colorsHtml = capColors.map(col => `
         <span class="color-pill">
           ${escapeHtml(col)}
-          <span class="remove-tag" title="Usuń kolor" onclick="removeColorFromCap(${cap.id}, '${escapeJsString(col)}')">&times;</span>
+          <span class="remove-tag" title="Usuń kolor" onclick="removeColorFromCap(${safeCapId}, '${escapeJsString(col)}')">&times;</span>
         </span>
       `).join('');
 
       const tagsHtml = (cap.tags || []).map(t => `
         <span class="tag">
           ${escapeHtml(t)}
-          <span class="remove-tag" title="Usuń tag" onclick="removeTagFromCap(${cap.id}, '${escapeJsString(t)}')">&times;</span>
+          <span class="remove-tag" title="Usuń tag" onclick="removeTagFromCap(${safeCapId}, '${escapeJsString(t)}')">&times;</span>
         </span>
       `).join('');
 
@@ -3627,10 +3628,10 @@
       const imgSrc = getCapImageSrc(cap, true);
 
       card.innerHTML = `
-        <button type="button" class="zoom-btn" title="Powiększ i edytuj kapsel" onclick="openCapModal(${cap.id})">🔍</button>
+        <button type="button" class="zoom-btn" title="Powiększ i edytuj kapsel" onclick="openCapModal(${safeCapId})">🔍</button>
         <div>
-          <img src="${imgSrc}" alt="Kapsel" loading="lazy" />
-          <div class="ocr-box" id="ocr-box-${cap.id}">${ocrDisplayHtml}</div>
+          <img src="${escapeHtml(imgSrc)}" alt="Kapsel" loading="lazy" />
+          <div class="ocr-box" id="ocr-box-${safeCapId}">${ocrDisplayHtml}</div>
           ${boxHtml}
           ${noteHtml}
         </div>
@@ -3640,7 +3641,7 @@
         </div>
       `;
 
-      const ocrBox = card.querySelector(`#ocr-box-${cap.id}`);
+      const ocrBox = card.querySelector(`#ocr-box-${safeCapId}`);
       ocrBox.onclick = (e) => {
         e.stopPropagation();
         startEditingOcr(cap.id, cap.ocrText || '', ocrBox);
@@ -3819,7 +3820,10 @@
     }
 
     if (backup.url) {
-      window.open(resolveAbsoluteMediaUrl(backup.url), '_blank', 'noopener,noreferrer');
+      const safeUrl = sanitizeMediaUrl(resolveAbsoluteMediaUrl(backup.url));
+      if (safeUrl) {
+        window.open(safeUrl, '_blank', 'noopener,noreferrer');
+      }
     } else {
       const fallbackMime = backup.mimeType || inferImageMimeFromPath(backup.name, 'image/jpeg');
       openBlobInNewTab(backup.blob, fallbackMime);
@@ -3945,10 +3949,11 @@
 
     listEl.innerHTML = '';
     backups.forEach(item => {
+      const safeItemId = Number(item.id);
       const linkedCapsCount = allCaps.filter(c => c.sourceImageId === item.id).length;
       const thumbUrl = isBlobLike(item.blob)
         ? URL.createObjectURL(item.blob)
-        : (item.url ? resolveAbsoluteMediaUrl(item.url) : '');
+        : (item.url ? sanitizeMediaUrl(resolveAbsoluteMediaUrl(item.url)) : '');
       if (thumbUrl && thumbUrl.startsWith('blob:')) backupModalObjectUrls.push(thumbUrl);
 
       const dateText = item.createdAt ? new Date(item.createdAt).toLocaleString('pl-PL') : 'brak daty';
@@ -3957,18 +3962,18 @@
       const row = document.createElement('div');
       row.className = 'backup-item';
       row.innerHTML = `
-        ${thumbUrl ? `<img src="${thumbUrl}" alt="${escapeHtml(item.name)}" />` : '<div style="width:92px;height:70px;background:var(--secondary-bg);border-radius:6px;"></div>'}
+        ${thumbUrl ? `<img src="${escapeHtml(thumbUrl)}" alt="${escapeHtml(item.name)}" />` : '<div style="width:92px;height:70px;background:var(--secondary-bg);border-radius:6px;"></div>'}
         <div>
-          <div class="backup-item-title">${escapeHtml(item.name || `Obraz #${item.id}`)}</div>
+          <div class="backup-item-title">${escapeHtml(item.name || `Obraz #${safeItemId}`)}</div>
           <div class="backup-item-meta">
             Rozmiar: ${escapeHtml(sizeText)} • Dodano: ${escapeHtml(dateText)} • Powiązane kapsle: ${linkedCapsCount}
           </div>
         </div>
         <div class="backup-item-actions">
-          <button type="button" class="secondary" style="padding:7px 12px; font-size:0.9rem;" onclick="openBackedUpImageById(${item.id})">
+          <button type="button" class="secondary" style="padding:7px 12px; font-size:0.9rem;" onclick="openBackedUpImageById(${safeItemId})">
             Otwórz
           </button>
-          <button type="button" class="danger" style="padding:7px 12px; font-size:0.9rem;" onclick="deleteBackedUpImage(${item.id})">
+          <button type="button" class="danger" style="padding:7px 12px; font-size:0.9rem;" onclick="deleteBackedUpImage(${safeItemId})">
             Usuń
           </button>
         </div>
@@ -3986,7 +3991,10 @@
       return;
     }
     if (item.url) {
-      window.open(resolveAbsoluteMediaUrl(item.url), '_blank', 'noopener,noreferrer');
+      const safeUrl = sanitizeMediaUrl(resolveAbsoluteMediaUrl(item.url));
+      if (safeUrl) {
+        window.open(safeUrl, '_blank', 'noopener,noreferrer');
+      }
       return;
     }
     const fallbackMime = item.mimeType || inferImageMimeFromPath(item.name, 'image/jpeg');
@@ -4301,9 +4309,9 @@
       return url;
     }
     if (cap.imageUrl) {
-      return resolveAbsoluteMediaUrl(cap.imageUrl);
+      return sanitizeMediaUrl(resolveAbsoluteMediaUrl(cap.imageUrl));
     }
-    return cap.image || '';
+    return sanitizeMediaUrl(cap.image || '');
   }
 
   function revokeCondensedWindowObjectUrls() {
@@ -6678,11 +6686,37 @@
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   }
 
   function escapeJsString(str) {
-    return String(str).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    return String(str)
+      .replace(/\\/g, '\\\\')
+      .replace(/'/g, "\\'")
+      .replace(/"/g, '\\u0022')
+      .replace(/</g, '\\u003c')
+      .replace(/>/g, '\\u003e')
+      .replace(/&/g, '\\u0026')
+      .replace(/\r/g, '\\r')
+      .replace(/\n/g, '\\n')
+      .replace(/\u2028/g, '\\u2028')
+      .replace(/\u2029/g, '\\u2029');
+  }
+
+  function sanitizeMediaUrl(url) {
+    const raw = String(url || '').trim();
+    if (!raw) return '';
+    const lower = raw.toLowerCase();
+    if (lower.startsWith('blob:')) return raw;
+    if (lower.startsWith('data:image/') && !lower.startsWith('data:image/svg')) return raw;
+    try {
+      const parsed = new URL(raw, window.location.href);
+      if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.origin === window.location.origin) {
+        return parsed.href;
+      }
+    } catch (_) {}
+    return '';
   }
 </script>
 </body>
