@@ -1729,13 +1729,23 @@
     row.style.display = 'flex';
 
     if (serverAuthState.authenticated && serverAuthState.user) {
-      const localStats = await getLocalMigrationStats();
-      const hasLocalData = localStats.caps > 0 || localStats.boxes > 0 || localStats.sources > 0;
-      const migrateBtnHtml = hasLocalData
-        ? `<button type="button" id="migrateLocalBtn" class="primary" onclick="migrateLocalDataToServer()" title="Wyślij lokalną kolekcję z przeglądarki (IndexedDB) na swoje konto na serwerze">
+      const cache = await ensureServerStateLoaded(false);
+      const serverHasCaps = (cache?.caps?.length || 0) > 0;
+      let alreadyMigrated = false;
+      try {
+        alreadyMigrated = localStorage.getItem(`kapsleMigrated:${serverAuthState.user.email}`) === '1';
+      } catch (_) {}
+
+      let migrateBtnHtml = '';
+      if (!serverHasCaps && !alreadyMigrated) {
+        const localStats = await getLocalMigrationStats();
+        const hasLocalData = localStats.caps > 0 || localStats.boxes > 0 || localStats.sources > 0;
+        if (hasLocalData) {
+          migrateBtnHtml = `<button type="button" id="migrateLocalBtn" class="primary" onclick="migrateLocalDataToServer()" title="Wyślij lokalną kolekcję z przeglądarki (IndexedDB) na swoje konto na serwerze">
              ⬆️ Migruj lokalne dane na serwer (${localStats.caps} kapsli)
-           </button>`
-        : '';
+           </button>`;
+        }
+      }
 
       row.innerHTML = `
         <span class="auth-user-pill">☁️ ${escapeHtml(serverAuthState.user.name || serverAuthState.user.email)} (${escapeHtml(serverAuthState.user.email)})</span>
@@ -1871,6 +1881,10 @@
       const result = await res.json();
 
       await ensureServerStateLoaded(true);
+      try {
+        localStorage.setItem(`kapsleMigrated:${serverAuthState.user.email}`, '1');
+      } catch (_) {}
+      await refreshAuthBarUi();
       if (progressEl) {
         progressEl.textContent = `✅ Zmigrowano na serwer: ${result.capsCount} kapsli, ${result.boxesCount} pudełek, ${result.sourceImagesCount} kopii obrazów.`;
       }
@@ -3479,6 +3493,9 @@
     await updateBackupCountBadge();
     const allCaps = await activeDb.caps.toArray();
     const allBoxes = await activeDb.boxes.toArray();
+    if (storageMode === 'server' && allCaps.length > 0 && document.getElementById('migrateLocalBtn')) {
+      refreshAuthBarUi();
+    }
     const boxNameById = new Map(allBoxes.map(b => [b.id, b.name]));
     populateColorSuggestions(allCaps);
     renderActiveColorFiltersBar();
