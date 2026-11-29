@@ -298,6 +298,20 @@
       color: var(--danger);
       font-weight: 600;
     }
+    #googleSignInContainer {
+      color-scheme: light;
+      display: inline-flex;
+      align-items: center;
+      border-radius: 6px;
+      overflow: hidden;
+      line-height: 0;
+      background: transparent;
+    }
+    #googleSignInContainer iframe {
+      color-scheme: light;
+      background: transparent !important;
+      display: block;
+    }
 
     input[type="text"], select, textarea {
       padding: 10px 14px;
@@ -1246,6 +1260,10 @@
     if (boxesWindowRef && !boxesWindowRef.closed) {
       applyThemeToDocument(boxesWindowRef.document, currentThemeMode);
     }
+
+    if (typeof serverAuthState !== 'undefined' && serverAuthState.available && !serverAuthState.authenticated) {
+      refreshAuthBarUi();
+    }
   }
 
   currentThemeMode = readStoredThemeMode();
@@ -1303,6 +1321,7 @@
   let serverStateCache = null; // { caps, boxes, sourceImages, capsById, boxesById, sourcesById }
   let serverStateLoadPromise = null;
   let googleGsiLoadPromise = null;
+  let googleGsiInitialized = false;
 
   function resolveAbsoluteMediaUrl(url) {
     if (!url) return '';
@@ -1785,10 +1804,14 @@
     const gsiReady = await loadGoogleGsiScript();
     const btnContainer = document.getElementById('googleSignInContainer');
     if (gsiReady && btnContainer && window.google && window.google.accounts && window.google.accounts.id) {
-      window.google.accounts.id.initialize({
-        client_id: serverAuthState.googleClientId,
-        callback: handleGoogleCredentialResponse
-      });
+      if (!googleGsiInitialized) {
+        window.google.accounts.id.initialize({
+          client_id: serverAuthState.googleClientId,
+          callback: handleGoogleCredentialResponse
+        });
+        googleGsiInitialized = true;
+      }
+      btnContainer.innerHTML = '';
       window.google.accounts.id.renderButton(btnContainer, {
         theme: currentThemeMode === 'dark' ? 'filled_black' : 'outline',
         size: 'medium',
