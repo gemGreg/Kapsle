@@ -8,6 +8,7 @@ import json
 import os
 import secrets
 import sqlite3
+import sys
 import threading
 import time
 import urllib.error
@@ -49,12 +50,44 @@ def _load_dotenv(env_path: Path) -> None:
 
 _load_dotenv(BASE_DIR / ".env")
 
+def _parse_email_access_config(allowed_raw: str, admins_raw: str) -> dict[str, str]:
+    """Parsuje konfigurację emaili z rolami (`email:admin` / `email:user` + opcjonalne ADMIN_EMAILS)."""
+    roles: dict[str, str] = {}
+    for raw_item in allowed_raw.split(","):
+        entry = raw_item.strip()
+        if not entry:
+            continue
+        if ":" in entry:
+            email_part, role_part = entry.split(":", 1)
+            email = email_part.strip().lower()
+            role = role_part.strip().lower()
+            if role not in ("admin", "user"):
+                print(
+                    f"[kapsle] Ostrzeżenie: nieznana rola '{role}' dla '{email}', ustawiono 'user'.",
+                    file=sys.stderr,
+                )
+                role = "user"
+        else:
+            email = entry.lower()
+            role = "user"
+        if email and roles.get(email) != "admin":
+            roles[email] = role
+
+    for raw_admin in admins_raw.split(","):
+        admin_email = raw_admin.strip().lower()
+        if admin_email:
+            roles[admin_email] = "admin"
+
+    return roles
+
+
 GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
-ALLOWED_EMAILS: set[str] = {
-    item.strip().lower()
-    for item in os.environ.get("ALLOWED_EMAILS", "").split(",")
-    if item.strip()
-}
+USER_ROLES: dict[str, str] = _parse_email_access_config(
+    os.environ.get("ALLOWED_EMAILS", ""),
+    os.environ.get("ADMIN_EMAILS", ""),
+)
+ALLOWED_EMAILS: set[str] = set(USER_ROLES.keys())
+ADMIN_EMAILS: set[str] = {email for email, role in USER_ROLES.items() if role == "admin"}
 SESSION_COOKIE_NAME = "kapsle_session"
 SESSION_TTL_SECONDS = int(os.environ.get("SESSION_TTL_SECONDS", str(30 * 24 * 3600)))
 
@@ -334,7 +367,7 @@ def _normalize_str_list(raw: Any) -> list[str]:
     return seen
 
 
-def _serialize_cap(row: sqlite3.Row) -> dict[str, Any]:
+def _serialize_cap(row: sqlite3.Row, image_url_prefix: str = "/api/media/caps") -> dict[str, Any]:
     return {
         "id": row["id"],
         "colors": json.loads(row["colors_json"] or "[]"),
@@ -346,7 +379,7 @@ def _serialize_cap(row: sqlite3.Row) -> dict[str, Any]:
         "boxId": row["box_id"],
         "createdAt": row["created_at"],
         "updatedAt": row["updated_at"],
-        "imageUrl": f"/api/media/caps/{row['id']}" if row["image_path"] else None,
+        "imageUrl": f"{image_url_prefix}/{row['id']}" if row["image_path"] else None,
     }
 
 
@@ -370,6 +403,19 @@ def _serialize_source_image(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
+def _build_user_payload(user_id: int, email: str, name: str | None, picture: str | None) -> dict[str, Any]:
+    clean_email = email.strip().lower()
+    role = USER_ROLES.get(clean_email, "user")
+    return {
+        "id": int(user_id),
+        "email": clean_email,
+        "name": (name or clean_email).strip(),
+        "picture": (picture or "").strip(),
+        "role": role,
+        "isAdmin": role == "admin",
+    }
+
+
 def _resolve_session_user(request: Request) -> dict[str, Any] | None:
     token = request.cookies.get(SESSION_COOKIE_NAME)
     if not token:
@@ -387,18 +433,19 @@ def _resolve_session_user(request: Request) -> dict[str, Any] | None:
     email = str(row["email"]).strip().lower()
     if not ALLOWED_EMAILS or email not in ALLOWED_EMAILS:
         return None
-    return {
-        "id": row["id"],
-        "email": email,
-        "name": row["name"] or email,
-        "picture": row["picture"] or "",
-    }
+    return _build_user_payload(row["id"], email, row["name"], row["picture"])
 
 
 def require_user(request: Request) -> dict[str, Any]:
     user = _resolve_session_user(request)
     if not user:
         raise HTTPException(status_code=401, detail="Wymagane logowanie kontem Google.")
+    return user
+
+
+def require_admin(user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+    if not user.get("isAdmin"):
+        raise HTTPException(status_code=403, detail="Brak uprawnień administratora.")
     return user
 
 
@@ -532,7 +579,7 @@ def login_with_google(payload: GoogleLoginPayload, request: Request, response: R
     )
     return {
         "authenticated": True,
-        "user": {"id": user_id, "email": email, "name": name, "picture": picture},
+        "user": _build_user_payload(user_id, email, name, picture),
     }
 
 
@@ -557,13 +604,7 @@ def get_user_state(user: dict[str, Any] = Depends(require_user)) -> dict[str, An
     }
 
 
-@app.get("/api/media/caps/{cap_id}")
-def get_cap_image(cap_id: int, user: dict[str, Any] = Depends(require_user)) -> FileResponse:
-    with get_db() as conn:
-        row = conn.execute(
-            "SELECT image_path, image_mime FROM caps WHERE id = ? AND user_id = ?",
-            (cap_id, user["id"]),
-        ).fetchone()
+def _cap_image_file_response(row: sqlite3.Row | None) -> FileResponse:
     if not row or not row["image_path"]:
         raise HTTPException(status_code=404, detail="Nie znaleziono obrazu kapsla.")
     abs_path = _safe_media_path(row["image_path"])
@@ -574,6 +615,130 @@ def get_cap_image(cap_id: int, user: dict[str, Any] = Depends(require_user)) -> 
         media_type=row["image_mime"] or "image/webp",
         headers={"Cache-Control": "private, max-age=86400"},
     )
+
+
+@app.get("/api/admin/users")
+def list_users_for_admin_preview(admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    with get_db() as conn:
+        rows = conn.execute(
+            """
+            SELECT u.id, u.email, u.name, u.last_login_at, COUNT(c.id) AS caps_count
+            FROM users u
+            LEFT JOIN caps c ON c.user_id = u.id
+            GROUP BY u.id
+            ORDER BY u.email ASC
+            """
+        ).fetchall()
+
+    users_by_email: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        email = str(row["email"]).strip().lower()
+        role = USER_ROLES.get(email, "user")
+        users_by_email[email] = {
+            "id": int(row["id"]),
+            "email": email,
+            "name": row["name"] or email,
+            "role": role,
+            "isAdmin": role == "admin",
+            "inAllowlist": email in ALLOWED_EMAILS,
+            "hasLoggedIn": True,
+            "capsCount": int(row["caps_count"] or 0),
+            "lastLoginAt": row["last_login_at"],
+        }
+
+    for email in sorted(ALLOWED_EMAILS):
+        if email not in users_by_email:
+            role = USER_ROLES.get(email, "user")
+            users_by_email[email] = {
+                "id": None,
+                "email": email,
+                "name": email,
+                "role": role,
+                "isAdmin": role == "admin",
+                "inAllowlist": True,
+                "hasLoggedIn": False,
+                "capsCount": 0,
+                "lastLoginAt": None,
+            }
+
+    users_list = sorted(users_by_email.values(), key=lambda item: item["email"])
+    return {"users": users_list}
+
+
+@app.get("/api/admin/preview/state")
+def get_admin_preview_state(
+    email: str = Query(...),
+    admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    target_email = email.strip().lower()
+    if not target_email:
+        raise HTTPException(status_code=400, detail="Podaj adres email użytkownika.")
+
+    with get_db() as conn:
+        user_row = conn.execute(
+            "SELECT id, email, name FROM users WHERE email = ?",
+            (target_email,),
+        ).fetchone()
+        if not user_row:
+            if target_email not in ALLOWED_EMAILS:
+                raise HTTPException(status_code=404, detail="Nie znaleziono użytkownika.")
+            role = USER_ROLES.get(target_email, "user")
+            return {
+                "user": {
+                    "id": None,
+                    "email": target_email,
+                    "name": target_email,
+                    "role": role,
+                    "isAdmin": role == "admin",
+                    "hasLoggedIn": False,
+                },
+                "caps": [],
+                "boxes": [],
+            }
+
+        target_uid = int(user_row["id"])
+        cap_rows = conn.execute(
+            "SELECT * FROM caps WHERE user_id = ? ORDER BY id ASC",
+            (target_uid,),
+        ).fetchall()
+        box_rows = conn.execute(
+            "SELECT * FROM boxes WHERE user_id = ? ORDER BY id ASC",
+            (target_uid,),
+        ).fetchall()
+
+    role = USER_ROLES.get(target_email, "user")
+    return {
+        "user": {
+            "id": target_uid,
+            "email": target_email,
+            "name": user_row["name"] or target_email,
+            "role": role,
+            "isAdmin": role == "admin",
+            "hasLoggedIn": True,
+        },
+        "caps": [_serialize_cap(r, image_url_prefix="/api/admin/media/caps") for r in cap_rows],
+        "boxes": [_serialize_box(r) for r in box_rows],
+    }
+
+
+@app.get("/api/admin/media/caps/{cap_id}")
+def get_admin_cap_image(cap_id: int, admin: dict[str, Any] = Depends(require_admin)) -> FileResponse:
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT image_path, image_mime FROM caps WHERE id = ?",
+            (cap_id,),
+        ).fetchone()
+    return _cap_image_file_response(row)
+
+
+@app.get("/api/media/caps/{cap_id}")
+def get_cap_image(cap_id: int, user: dict[str, Any] = Depends(require_user)) -> FileResponse:
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT image_path, image_mime FROM caps WHERE id = ? AND user_id = ?",
+            (cap_id, user["id"]),
+        ).fetchone()
+    return _cap_image_file_response(row)
 
 
 @app.get("/api/media/sources/{source_id}")

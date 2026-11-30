@@ -1260,6 +1260,9 @@
     if (boxesWindowRef && !boxesWindowRef.closed) {
       applyThemeToDocument(boxesWindowRef.document, currentThemeMode);
     }
+    if (typeof adminPreviewWindowRef !== 'undefined' && adminPreviewWindowRef && !adminPreviewWindowRef.closed) {
+      applyThemeToDocument(adminPreviewWindowRef.document, currentThemeMode);
+    }
 
     if (typeof serverAuthState !== 'undefined' && serverAuthState.available && !serverAuthState.authenticated) {
       refreshAuthBarUi();
@@ -1368,6 +1371,7 @@
       serverAuthState.authenticated = false;
       serverAuthState.user = null;
       serverStateCache = null;
+      if (typeof closeAdminPreviewWindow === 'function') closeAdminPreviewWindow();
       refreshAuthBarUi();
       throw new Error("Sesja wygasła lub wymagane jest ponowne logowanie Google.");
     }
@@ -1723,6 +1727,7 @@
     serverAuthState.authenticated = false;
     serverAuthState.user = null;
     serverStateCache = null;
+    if (typeof closeAdminPreviewWindow === 'function') closeAdminPreviewWindow();
     resetCatalogUiContextForModeSwitch();
     await refreshAuthBarUi();
     await renderCatalog();
@@ -1773,14 +1778,22 @@
         }
       }
 
-      const authBarKey = `${serverAuthState.user.email}|${migrateBtnHtml ? localCapsCount : 'none'}`;
+      const isAdmin = Boolean(serverAuthState.user.isAdmin);
+      const adminPreviewBtnHtml = isAdmin
+        ? `<button type="button" id="adminPreviewBtn" class="secondary" onclick="openAdminPreviewWindow()" title="Podgląd tylko do odczytu kolekcji innych użytkowników">
+             👁️ Podgląd
+           </button>`
+        : '';
+
+      const authBarKey = `${serverAuthState.user.email}|${isAdmin ? 'admin' : 'user'}|${migrateBtnHtml ? localCapsCount : 'none'}`;
       if (row.dataset.authBarKey === authBarKey) return;
       row.dataset.authBarKey = authBarKey;
 
       row.innerHTML = `
-        <span class="auth-user-pill">☁️ ${escapeHtml(serverAuthState.user.name || serverAuthState.user.email)} (${escapeHtml(serverAuthState.user.email)})</span>
+        <span class="auth-user-pill">☁️ ${escapeHtml(serverAuthState.user.name || serverAuthState.user.email)} (${escapeHtml(serverAuthState.user.email)})${isAdmin ? ' · admin' : ''}</span>
         <span class="auth-status-msg">Tryb serwera (SQLite)</span>
         <div class="toolbar-right">
+          ${adminPreviewBtnHtml}
           ${migrateBtnHtml}
           <button type="button" class="secondary" onclick="logoutFromServer()">Wyloguj</button>
         </div>
@@ -4455,7 +4468,7 @@
     syncPopupSelectionUi(popupDoc, 'condensedSelectedCount', '.c-add-sel-btn', '+ Dodaj zaznaczone');
   }
 
-  function formatCondensedCapTooltip(cap, boxName = null) {
+  function formatCondensedCapTooltip(cap, boxName = null, includeActionHint = true) {
     const parts = [`Kapsel #${cap.id}`];
     if (cap.ocrText && cap.ocrText.trim()) parts.push(`OCR: ${cap.ocrText.trim()}`);
     const colors = getCapColors(cap);
@@ -4464,45 +4477,50 @@
     parts.push(`Tagi: ${tags.length > 0 ? tags.join(', ') : 'brak'}`);
     parts.push(`Pudełko: ${boxName || 'brak'}`);
     if (cap.notes && cap.notes.trim()) parts.push(`Notatki: ${cap.notes.trim()}`);
-    parts.push('Kliknij, aby zaznaczyć/odznaczyć');
+    if (includeActionHint) parts.push('Kliknij, aby zaznaczyć/odznaczyć');
     return parts.join('\n');
   }
 
   function createSharedCapTile(popupDoc, popupWin, urlList, cap, opts = {}) {
+    const isReadOnly = Boolean(opts.readOnly);
     const tile = popupDoc.createElement('div');
-    tile.className = `c-cap${selectedCapIds.has(cap.id) ? ' selected' : ''}`;
+    tile.className = isReadOnly
+      ? 'c-cap readonly'
+      : `c-cap${selectedCapIds.has(cap.id) ? ' selected' : ''}`;
     tile.setAttribute('data-cap-id', String(cap.id));
-    tile.title = formatCondensedCapTooltip(cap, opts.boxName || null);
+    tile.title = formatCondensedCapTooltip(cap, opts.boxName || null, !isReadOnly);
 
-    const checkBadge = popupDoc.createElement('span');
-    checkBadge.className = 'c-cap-check';
-    checkBadge.textContent = '✓';
-    tile.appendChild(checkBadge);
+    if (!isReadOnly) {
+      const checkBadge = popupDoc.createElement('span');
+      checkBadge.className = 'c-cap-check';
+      checkBadge.textContent = '✓';
+      tile.appendChild(checkBadge);
 
-    if (opts.canRemove && typeof opts.onRemove === 'function') {
-      const removeBtn = popupDoc.createElement('button');
-      removeBtn.type = 'button';
-      removeBtn.className = 'c-cap-remove';
-      removeBtn.textContent = '×';
-      removeBtn.title = opts.removeTitle || 'Usuń z grupy';
-      removeBtn.onclick = (e) => {
+      if (opts.canRemove && typeof opts.onRemove === 'function') {
+        const removeBtn = popupDoc.createElement('button');
+        removeBtn.type = 'button';
+        removeBtn.className = 'c-cap-remove';
+        removeBtn.textContent = '×';
+        removeBtn.title = opts.removeTitle || 'Usuń z grupy';
+        removeBtn.onclick = (e) => {
+          e.stopPropagation();
+          opts.onRemove(cap);
+        };
+        tile.appendChild(removeBtn);
+      }
+
+      const zoomBtn = popupDoc.createElement('button');
+      zoomBtn.type = 'button';
+      zoomBtn.className = 'c-cap-zoom';
+      zoomBtn.textContent = '🔍';
+      zoomBtn.title = `Otwórz szczegóły kapsla #${cap.id} w głównym oknie`;
+      zoomBtn.onclick = (e) => {
         e.stopPropagation();
-        opts.onRemove(cap);
+        window.focus();
+        openCapModal(cap.id);
       };
-      tile.appendChild(removeBtn);
+      tile.appendChild(zoomBtn);
     }
-
-    const zoomBtn = popupDoc.createElement('button');
-    zoomBtn.type = 'button';
-    zoomBtn.className = 'c-cap-zoom';
-    zoomBtn.textContent = '🔍';
-    zoomBtn.title = `Otwórz szczegóły kapsla #${cap.id} w głównym oknie`;
-    zoomBtn.onclick = (e) => {
-      e.stopPropagation();
-      window.focus();
-      openCapModal(cap.id);
-    };
-    tile.appendChild(zoomBtn);
 
     const img = popupDoc.createElement('img');
     img.src = createPopupCapImageSrc(cap, popupWin, urlList);
@@ -4518,18 +4536,20 @@
       tile.appendChild(labelEl);
     }
 
-    tile.onmousedown = (e) => {
-      if (e.shiftKey) e.preventDefault();
-    };
+    if (!isReadOnly) {
+      tile.onmousedown = (e) => {
+        if (e.shiftKey) e.preventDefault();
+      };
 
-    tile.onclick = async (e) => {
-      if (e.target.closest('.c-cap-remove') || e.target.closest('.c-cap-zoom')) return;
-      const fallbackIds = typeof opts.getFallbackOrderedIds === 'function' ? opts.getFallbackOrderedIds() : null;
-      applyCapSelectionClick(cap.id, e.shiftKey, opts.primaryOrderedIds || null, fallbackIds);
-      if (typeof opts.onToggleSelection === 'function') {
-        await opts.onToggleSelection();
-      }
-    };
+      tile.onclick = async (e) => {
+        if (e.target.closest('.c-cap-remove') || e.target.closest('.c-cap-zoom')) return;
+        const fallbackIds = typeof opts.getFallbackOrderedIds === 'function' ? opts.getFallbackOrderedIds() : null;
+        applyCapSelectionClick(cap.id, e.shiftKey, opts.primaryOrderedIds || null, fallbackIds);
+        if (typeof opts.onToggleSelection === 'function') {
+          await opts.onToggleSelection();
+        }
+      };
+    }
 
     return tile;
   }
@@ -5156,6 +5176,13 @@
       background: var(--surface-hover);
       transform: translateY(-1px);
     }
+    .c-cap.readonly {
+      cursor: default;
+    }
+    .c-cap.readonly:hover {
+      background: var(--surface-alt);
+      transform: none;
+    }
     .c-cap.selected {
       border-color: var(--primary);
       background: var(--selected-bg);
@@ -5497,6 +5524,9 @@
     if (boxesWindowRef && !boxesWindowRef.closed) {
       try { boxesWindowRef.close(); } catch (_) {}
     }
+    if (typeof closeAdminPreviewWindow === 'function') {
+      closeAdminPreviewWindow();
+    }
   });
 
   // ==========================================
@@ -5550,7 +5580,7 @@
     return sortCapsList(filtered, sortMode, boxNameById);
   }
 
-  function buildBoxesTagFilterBar(popupDoc, titleText, capsPool, activeFilterSet, extraClass = '') {
+  function buildBoxesTagFilterBar(popupDoc, titleText, capsPool, activeFilterSet, extraClass = '', onFilterChange = () => renderBoxesWindow()) {
     const tagCounts = new Map();
     capsPool.forEach(cap => {
       (cap.tags || []).forEach(tag => {
@@ -5586,7 +5616,7 @@
       clearBtn.textContent = `Wyczyść filtry (${activeFilterSet.size})`;
       clearBtn.onclick = () => {
         activeFilterSet.clear();
-        renderBoxesWindow();
+        onFilterChange();
       };
       header.appendChild(clearBtn);
     }
@@ -5619,7 +5649,7 @@
           } else {
             activeFilterSet.add(tag);
           }
-          renderBoxesWindow();
+          onFilterChange();
         };
         cloud.appendChild(chip);
       });
@@ -6205,6 +6235,278 @@
     wireBoxesWindowControls(popup);
     popup.focus();
     await renderBoxesWindow();
+  }
+
+  // ==========================================
+  // 5F. PODGLĄD KOLEKCJI UŻYTKOWNIKÓW DLA ADMINA (TYLKO DO ODCZYTU)
+  // ==========================================
+  let adminPreviewWindowRef = null;
+  let adminPreviewUsers = [];
+  let adminPreviewSelectedEmail = '';
+  let adminPreviewData = null; // { user, caps, boxes }
+  let adminPreviewTagFilters = new Set();
+
+  function closeAdminPreviewWindow() {
+    if (adminPreviewWindowRef && !adminPreviewWindowRef.closed) {
+      try { adminPreviewWindowRef.close(); } catch (_) {}
+    }
+    adminPreviewWindowRef = null;
+    adminPreviewUsers = [];
+    adminPreviewSelectedEmail = '';
+    adminPreviewData = null;
+    adminPreviewTagFilters.clear();
+  }
+
+  function setAdminPreviewStatus(message, isWarning = false) {
+    if (!adminPreviewWindowRef || adminPreviewWindowRef.closed) return;
+    const el = adminPreviewWindowRef.document.getElementById('adminPreviewStatusMsg');
+    if (!el) return;
+    el.textContent = message || '';
+    el.className = `c-status-msg${isWarning ? ' warn' : ''}`;
+  }
+
+  function buildAdminPreviewWindowShellHtml() {
+    const themeAttr = currentThemeMode === 'dark' ? ' data-theme="dark"' : '';
+    return `<!DOCTYPE html>
+<html lang="pl"${themeAttr}>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Podgląd kolekcji użytkownika (tylko do odczytu)</title>
+  <style>${buildSharedPopupCss(72)}
+  </style>
+</head>
+<body>
+  <header class="c-topbar">
+    <div class="c-topbar-row">
+      <h1 class="c-title">👁️ Podgląd kolekcji (tylko do odczytu)</h1>
+      <span id="adminPreviewSummaryStats" class="c-summary"></span>
+      <span id="adminPreviewStatusMsg" class="c-status-msg"></span>
+    </div>
+    <div class="c-topbar-row">
+      <label for="adminPreviewUserSelect" style="font-size:0.86rem; font-weight:700; color:var(--muted);">Użytkownik:</label>
+      <select id="adminPreviewUserSelect" class="c-tag-select" style="min-width:260px; flex:0 1 360px;">
+        <option value="">Ładowanie listy użytkowników...</option>
+      </select>
+      <button type="button" id="adminPreviewRefreshBtn" class="c-btn c-btn-secondary" title="Odśwież listę i kapsle">🔄 Odśwież</button>
+    </div>
+  </header>
+  <main id="adminPreviewContent" class="c-main">
+    <div class="c-empty">Ładowanie podglądu...</div>
+  </main>
+</body>
+</html>`;
+  }
+
+  function populateAdminPreviewUserSelect() {
+    if (!adminPreviewWindowRef || adminPreviewWindowRef.closed) return;
+    const selectEl = adminPreviewWindowRef.document.getElementById('adminPreviewUserSelect');
+    if (!selectEl) return;
+
+    selectEl.innerHTML = '';
+    if (adminPreviewUsers.length === 0) {
+      const opt = adminPreviewWindowRef.document.createElement('option');
+      opt.value = '';
+      opt.textContent = 'Brak skonfigurowanych użytkowników';
+      selectEl.appendChild(opt);
+      selectEl.disabled = true;
+      return;
+    }
+
+    selectEl.disabled = false;
+    adminPreviewUsers.forEach(u => {
+      const opt = adminPreviewWindowRef.document.createElement('option');
+      opt.value = u.email;
+      const roleTag = u.isAdmin ? ' [admin]' : '';
+      const countText = u.hasLoggedIn ? `${u.capsCount} kapsli` : 'jeszcze nie logował się';
+      opt.textContent = `${u.email}${roleTag} (${countText})`;
+      if (u.email === adminPreviewSelectedEmail) opt.selected = true;
+      selectEl.appendChild(opt);
+    });
+  }
+
+  function renderAdminPreviewContent() {
+    if (!adminPreviewWindowRef || adminPreviewWindowRef.closed) return;
+    const popupDoc = adminPreviewWindowRef.document;
+    const container = popupDoc.getElementById('adminPreviewContent');
+    const summaryEl = popupDoc.getElementById('adminPreviewSummaryStats');
+    if (!container) return;
+
+    container.innerHTML = '';
+
+    if (!adminPreviewData) {
+      if (summaryEl) summaryEl.textContent = '';
+      container.innerHTML = '<div class="c-empty">Wybierz konto użytkownika z listy powyżej, aby wczytać podgląd.</div>';
+      return;
+    }
+
+    const previewUser = adminPreviewData.user || {};
+    const allCaps = Array.isArray(adminPreviewData.caps) ? adminPreviewData.caps : [];
+    const allBoxes = Array.isArray(adminPreviewData.boxes) ? adminPreviewData.boxes : [];
+    const boxNameById = new Map(allBoxes.map(b => [b.id, b.name]));
+
+    if (summaryEl) {
+      summaryEl.textContent = previewUser.hasLoggedIn
+        ? `${previewUser.email} • Kapsle: ${allCaps.length}`
+        : `${previewUser.email} • Konto nieaktywne (0 logowań)`;
+    }
+
+    if (allCaps.length === 0) {
+      container.innerHTML = `<div class="c-empty">${
+        previewUser.hasLoggedIn
+          ? 'Wybrane konto nie ma jeszcze żadnych kapsli.'
+          : 'Ten użytkownik nie logował się jeszcze do aplikacji i nie ma kolekcji na serwerze.'
+      }</div>`;
+      return;
+    }
+
+    container.appendChild(
+      buildBoxesTagFilterBar(
+        popupDoc,
+        '🏷️ Filtruj według tagów (OR):',
+        allCaps,
+        adminPreviewTagFilters,
+        '',
+        () => renderAdminPreviewContent()
+      )
+    );
+
+    const visibleCaps = allCaps
+      .filter(cap => {
+        if (adminPreviewTagFilters.size === 0) return true;
+        const capTagSet = new Set((cap.tags || []).map(t => String(t).trim().toLowerCase()).filter(Boolean));
+        for (const tag of adminPreviewTagFilters) {
+          if (capTagSet.has(tag)) return true;
+        }
+        return false;
+      })
+      .sort((a, b) => (b.id || 0) - (a.id || 0));
+
+    if (summaryEl) {
+      summaryEl.textContent = `${previewUser.email} • Widoczne: ${visibleCaps.length} / ${allCaps.length}`;
+    }
+
+    const sectionEl = popupDoc.createElement('section');
+    sectionEl.className = 'c-section';
+
+    const gridEl = popupDoc.createElement('div');
+    gridEl.className = 'c-grid';
+
+    if (visibleCaps.length === 0) {
+      const emptyEl = popupDoc.createElement('div');
+      emptyEl.className = 'c-section-empty';
+      emptyEl.textContent = 'Brak kapsli pasujących do wybranych tagów.';
+      gridEl.appendChild(emptyEl);
+    } else {
+      const frag = popupDoc.createDocumentFragment();
+      const noopUrls = [];
+      visibleCaps.forEach(cap => {
+        const boxName = cap.boxId != null ? (boxNameById.get(cap.boxId) || null) : null;
+        frag.appendChild(
+          createSharedCapTile(popupDoc, adminPreviewWindowRef, noopUrls, cap, {
+            readOnly: true,
+            boxName,
+            showLabel: true
+          })
+        );
+      });
+      gridEl.appendChild(frag);
+    }
+
+    sectionEl.appendChild(gridEl);
+    container.appendChild(sectionEl);
+  }
+
+  async function loadAdminPreviewForEmail(email) {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    adminPreviewSelectedEmail = cleanEmail;
+    adminPreviewTagFilters.clear();
+
+    if (!cleanEmail) {
+      adminPreviewData = null;
+      renderAdminPreviewContent();
+      return;
+    }
+
+    setAdminPreviewStatus(`Wczytywanie kapsli dla ${cleanEmail}...`);
+    try {
+      const res = await serverApiFetch(`/api/admin/preview/state?email=${encodeURIComponent(cleanEmail)}`);
+      adminPreviewData = await res.json();
+      setAdminPreviewStatus('Tryb tylko do odczytu.');
+    } catch (err) {
+      adminPreviewData = null;
+      setAdminPreviewStatus(`Błąd wczytywania: ${err.message}`, true);
+    }
+    renderAdminPreviewContent();
+  }
+
+  async function refreshAdminPreviewData() {
+    if (!adminPreviewWindowRef || adminPreviewWindowRef.closed) return;
+    setAdminPreviewStatus('Pobieranie listy użytkowników...');
+    try {
+      const res = await serverApiFetch('/api/admin/users');
+      const data = await res.json();
+      adminPreviewUsers = Array.isArray(data.users) ? data.users : [];
+
+      const stillExists = adminPreviewUsers.some(u => u.email === adminPreviewSelectedEmail);
+      if (!stillExists) {
+        const preferred = adminPreviewUsers.find(u => !u.isAdmin) || adminPreviewUsers[0];
+        adminPreviewSelectedEmail = preferred ? preferred.email : '';
+      }
+
+      populateAdminPreviewUserSelect();
+      await loadAdminPreviewForEmail(adminPreviewSelectedEmail);
+    } catch (err) {
+      setAdminPreviewStatus(`Błąd: ${err.message}`, true);
+    }
+  }
+
+  function wireAdminPreviewWindowControls(popupWin) {
+    const popupDoc = popupWin.document;
+    const selectEl = popupDoc.getElementById('adminPreviewUserSelect');
+    if (selectEl) {
+      selectEl.onchange = () => loadAdminPreviewForEmail(selectEl.value);
+    }
+    const refreshBtn = popupDoc.getElementById('adminPreviewRefreshBtn');
+    if (refreshBtn) {
+      refreshBtn.onclick = () => refreshAdminPreviewData();
+    }
+  }
+
+  async function openAdminPreviewWindow() {
+    if (storageMode !== 'server' || !serverAuthState.authenticated || !serverAuthState.user?.isAdmin) {
+      alert('Podgląd jest dostępny tylko dla zalogowanego administratora.');
+      return;
+    }
+
+    const isExistingOpen = adminPreviewWindowRef && !adminPreviewWindowRef.closed;
+    const popup = window.open('', 'kapsleAdminPreviewWindow', 'width=1360,height=900,resizable=yes,scrollbars=yes');
+    if (!popup) {
+      alert("Przeglądarka zablokowała otwarcie nowego okna. Zezwól na wyskakujące okna dla tej strony.");
+      return;
+    }
+
+    adminPreviewWindowRef = popup;
+
+    if (isExistingOpen && popup.document.getElementById('adminPreviewContent')) {
+      popup.focus();
+      await refreshAdminPreviewData();
+      return;
+    }
+
+    popup.document.open();
+    popup.document.write(buildAdminPreviewWindowShellHtml());
+    popup.document.close();
+
+    popup.addEventListener('beforeunload', () => {
+      if (adminPreviewWindowRef === popup) {
+        adminPreviewWindowRef = null;
+      }
+    });
+
+    wireAdminPreviewWindowControls(popup);
+    popup.focus();
+    await refreshAdminPreviewData();
   }
 
   // ==========================================
