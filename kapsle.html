@@ -4564,6 +4564,9 @@
       setCondensedStatus(`Wszystkie zaznaczone kapsle należą już do grupy „${targetTag}”.`);
     }
 
+    selectedCapIds.clear();
+    lastSelectedCapId = null;
+
     await renderCatalog({ skipCondensedSync: true });
     await renderCondensedWindow();
   }
