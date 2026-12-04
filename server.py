@@ -16,7 +16,7 @@ import urllib.error
 import urllib.request
 import uuid
 import zipfile
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -482,9 +482,6 @@ def require_admin(user: dict[str, Any] = Depends(require_user)) -> dict[str, Any
     return user
 
 
-app = FastAPI(title="Katalog i Analizator Kapsli")
-
-
 def _next_backup_datetime(now: datetime, hour: int, minute: int) -> datetime:
     target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
     if target <= now:
@@ -625,15 +622,17 @@ def _stop_backup_scheduler() -> None:
         _backup_thread.join(timeout=3.0)
 
 
-@app.on_event("startup")
-def on_startup() -> None:
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
     init_db()
     _start_backup_scheduler()
+    try:
+        yield
+    finally:
+        _stop_backup_scheduler()
 
 
-@app.on_event("shutdown")
-def on_shutdown() -> None:
-    _stop_backup_scheduler()
+app = FastAPI(title="Katalog i Analizator Kapsli", lifespan=lifespan)
 
 
 class GoogleLoginPayload(BaseModel):
