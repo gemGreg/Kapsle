@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import base64
 import hashlib
 import hmac
@@ -16,6 +17,7 @@ import urllib.request
 import uuid
 import zipfile
 from contextlib import contextmanager
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +31,7 @@ from pydantic import BaseModel
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("KAPSLE_DATA_DIR", BASE_DIR / "data")).resolve()
 MEDIA_DIR = (DATA_DIR / "media").resolve()
+BACKUP_DIR = Path(os.environ.get("KAPSLE_BACKUP_DIR", DATA_DIR / "backups")).resolve()
 DB_PATH = (DATA_DIR / "kapsle.db").resolve()
 SESSION_SECRET_PATH = (DATA_DIR / ".session_secret").resolve()
 INDEX_HTML_PATH = (BASE_DIR / "kapsle.html").resolve()
@@ -91,7 +94,37 @@ ADMIN_EMAILS: set[str] = {email for email, role in USER_ROLES.items() if role ==
 SESSION_COOKIE_NAME = "kapsle_session"
 SESSION_TTL_SECONDS = int(os.environ.get("SESSION_TTL_SECONDS", str(30 * 24 * 3600)))
 
+def _parse_backup_keep(raw: str, default: int = 5) -> int:
+    try:
+        value = int((raw or "").strip() or str(default))
+        return max(1, value)
+    except ValueError:
+        return default
+
+
+def _parse_backup_time(raw: str) -> tuple[int, int]:
+    text = (raw or "").strip() or "03:00"
+    if ":" in text:
+        parts = text.split(":", 1)
+        try:
+            hour = int(parts[0])
+            minute = int(parts[1])
+            if 0 <= hour <= 23 and 0 <= minute <= 59:
+                return hour, minute
+        except ValueError:
+            pass
+    print(f"[kapsle] Ostrzeżenie: nieprawidłowy BACKUP_TIME '{raw}', ustawiono 03:00.", file=sys.stderr)
+    return 3, 0
+
+
+BACKUP_ENABLED = os.environ.get("BACKUP_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off")
+BACKUP_HOUR, BACKUP_MINUTE = _parse_backup_time(os.environ.get("BACKUP_TIME", "03:00"))
+BACKUP_KEEP = _parse_backup_keep(os.environ.get("BACKUP_KEEP", "5"), default=5)
+
 _db_lock = threading.RLock()
+_backup_run_lock = threading.Lock()
+_backup_stop_event = threading.Event()
+_backup_thread: threading.Thread | None = None
 
 
 def _ensure_dirs_and_secret() -> bytes:
@@ -452,9 +485,155 @@ def require_admin(user: dict[str, Any] = Depends(require_user)) -> dict[str, Any
 app = FastAPI(title="Katalog i Analizator Kapsli")
 
 
+def _next_backup_datetime(now: datetime, hour: int, minute: int) -> datetime:
+    target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if target <= now:
+        target += timedelta(days=1)
+    return target
+
+
+def _list_backup_files(backup_dir: Path) -> list[Path]:
+    if not backup_dir.is_dir():
+        return []
+    files = [
+        p
+        for p in backup_dir.glob("kapsle-backup-*.zip")
+        if p.is_file() and not p.name.startswith(".")
+    ]
+    files.sort(key=lambda p: (p.name, p.stat().st_mtime), reverse=True)
+    return files
+
+
+def _prune_old_backups(backup_dir: Path, keep_count: int) -> list[Path]:
+    keep = max(1, keep_count)
+    files = _list_backup_files(backup_dir)
+    for stale in files[keep:]:
+        try:
+            stale.unlink()
+        except OSError as exc:
+            print(f"[kapsle] Nie udało się usunąć starej kopii {stale}: {exc}", file=sys.stderr)
+    return files[:keep]
+
+
+def create_backup_zip(now_dt: datetime | None = None) -> Path:
+    """Tworzy spójną kopię zapasową SQLite (kapsle.db) i plików media/ w archiwum ZIP z rotacją."""
+    dt = now_dt or datetime.now()
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+
+    stamp = dt.strftime("%Y-%m-%d_%H-%M-%S")
+    final_zip_path = BACKUP_DIR / f"kapsle-backup-{stamp}.zip"
+    if final_zip_path.exists():
+        final_zip_path = BACKUP_DIR / f"kapsle-backup-{stamp}_{uuid.uuid4().hex[:6]}.zip"
+
+    tmp_db_path = BACKUP_DIR / f".tmp-{uuid.uuid4().hex}.db"
+    tmp_zip_path = BACKUP_DIR / f".tmp-{uuid.uuid4().hex}.zip"
+
+    with _backup_run_lock:
+        try:
+            with _db_lock, get_db() as src_conn:
+                dst_conn = sqlite3.connect(tmp_db_path)
+                try:
+                    src_conn.backup(dst_conn)
+                finally:
+                    dst_conn.close()
+
+                stats = {
+                    "usersCount": int(src_conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]),
+                    "capsCount": int(src_conn.execute("SELECT COUNT(*) FROM caps").fetchone()[0]),
+                    "boxesCount": int(src_conn.execute("SELECT COUNT(*) FROM boxes").fetchone()[0]),
+                    "sourceImagesCount": int(src_conn.execute("SELECT COUNT(*) FROM source_images").fetchone()[0]),
+                }
+
+            media_files = sorted(
+                (p for p in MEDIA_DIR.rglob("*") if p.is_file() and not p.is_symlink()),
+                key=lambda p: p.relative_to(MEDIA_DIR).as_posix(),
+            )
+
+            media_count = 0
+            with zipfile.ZipFile(tmp_zip_path, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.write(tmp_db_path, arcname="kapsle.db")
+                for media_path in media_files:
+                    arcname = f"media/{media_path.relative_to(MEDIA_DIR).as_posix()}"
+                    try:
+                        zf.write(media_path, arcname=arcname, compress_type=zipfile.ZIP_STORED)
+                        media_count += 1
+                    except FileNotFoundError:
+                        continue
+
+                manifest = {
+                    "version": 1,
+                    "createdAt": dt.isoformat(timespec="seconds"),
+                    "backupDir": str(BACKUP_DIR),
+                    "mediaFilesCount": media_count,
+                    **stats,
+                }
+                zf.writestr("backup-info.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+
+            tmp_zip_path.replace(final_zip_path)
+        finally:
+            for temp_file in (tmp_db_path, tmp_zip_path):
+                try:
+                    if temp_file.exists():
+                        temp_file.unlink()
+                except OSError:
+                    pass
+
+        _prune_old_backups(BACKUP_DIR, BACKUP_KEEP)
+        return final_zip_path
+
+
+def _backup_scheduler_loop() -> None:
+    next_run = _next_backup_datetime(datetime.now(), BACKUP_HOUR, BACKUP_MINUTE)
+    print(
+        f"[kapsle] Harmonogram kopii zapasowych włączony: codziennie o "
+        f"{BACKUP_HOUR:02d}:{BACKUP_MINUTE:02d}, maks. {BACKUP_KEEP} kopii w {BACKUP_DIR}",
+        file=sys.stderr,
+    )
+    while not _backup_stop_event.is_set():
+        now = datetime.now()
+        remaining = (next_run - now).total_seconds()
+        if remaining <= 0:
+            try:
+                backup_path = create_backup_zip(now)
+                print(f"[kapsle] Utworzono nocną kopię zapasową: {backup_path}", file=sys.stderr)
+            except Exception as exc:
+                print(f"[kapsle] Błąd podczas tworzenia kopii zapasowej: {exc}", file=sys.stderr)
+            next_run = _next_backup_datetime(datetime.now(), BACKUP_HOUR, BACKUP_MINUTE)
+            continue
+        _backup_stop_event.wait(timeout=min(remaining, 60.0))
+
+
+def _start_backup_scheduler() -> None:
+    global _backup_thread
+    if not BACKUP_ENABLED:
+        return
+    if _backup_thread and _backup_thread.is_alive():
+        return
+    _backup_stop_event.clear()
+    _backup_thread = threading.Thread(
+        target=_backup_scheduler_loop,
+        name="kapsle-nightly-backup",
+        daemon=True,
+    )
+    _backup_thread.start()
+
+
+def _stop_backup_scheduler() -> None:
+    _backup_stop_event.set()
+    if _backup_thread and _backup_thread.is_alive():
+        _backup_thread.join(timeout=3.0)
+
+
 @app.on_event("startup")
 def on_startup() -> None:
     init_db()
+    _start_backup_scheduler()
+
+
+@app.on_event("shutdown")
+def on_shutdown() -> None:
+    _stop_backup_scheduler()
 
 
 class GoogleLoginPayload(BaseModel):
@@ -1429,3 +1608,23 @@ async def import_zip(
         "sourceImagesCount": len(prepared_sources),
         "mode": mode,
     }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Serwer Kapsle i narzędzie kopii zapasowych")
+    parser.add_argument(
+        "--backup-now",
+        action="store_true",
+        help="Utwórz od razu archiwum ZIP z bazą i zdjęciami oraz przytnij stare kopie",
+    )
+    args = parser.parse_args()
+    if args.backup_now:
+        init_db()
+        path = create_backup_zip()
+        kept = len(_list_backup_files(BACKUP_DIR))
+        size_mb = path.stat().st_size / (1024 * 1024)
+        print(f"Kopia zapasowa zapisana: {path} ({size_mb:.2f} MB), liczba kopii w katalogu: {kept}")
+
+
+if __name__ == "__main__":
+    main()

@@ -9,6 +9,11 @@
 #        # Alternatywnie możesz też użyć osobnej listy: ADMIN_EMAILS=admin@gmail.com
 #        # Opcjonalnie (inaczej zostanie wygenerowany w data/.session_secret):
 #        # SESSION_SECRET=losowy-dlugi-ciag-hex
+#        # Nocne kopie zapasowe (domyślnie włączone o 03:00, maks. 5 plików ZIP w data/backups/):
+#        # BACKUP_ENABLED=1
+#        # BACKUP_TIME=03:00
+#        # BACKUP_KEEP=5
+#        # KAPSLE_BACKUP_DIR=/home/<USER>/Kapsle/data/backups
 #   3. sudo systemctl daemon-reload
 #   4. sudo systemctl enable --now kapsle
 #   5. tailscale funnel --bg 8090
