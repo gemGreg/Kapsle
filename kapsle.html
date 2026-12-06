@@ -87,9 +87,10 @@
       --pill-text: #1e293b;
       --cloud-bg: #f1f5f9;
       --cloud-hover-border: #64748b;
-      --cloud-related-bg: #cbd5e1;
-      --cloud-related-hover: #b9c6d6;
-      --cloud-related-border: #64748b;
+      --cloud-related-bg: #f6e7d8;
+      --cloud-related-hover: #eed6be;
+      --cloud-related-border: #c99768;
+      --cloud-related-text: #4a2c12;
       --color-pill-bg: #fef3c7;
       --color-pill-border: #d97706;
       --color-pill-text: #78350f;
@@ -131,9 +132,10 @@
       --pill-text: #d9dde5;
       --cloud-bg: #2b2f36;
       --cloud-hover-border: #6b7280;
-      --cloud-related-bg: #1c1f24;
-      --cloud-related-hover: #24282f;
-      --cloud-related-border: #5c6675;
+      --cloud-related-bg: #3b2d22;
+      --cloud-related-hover: #483629;
+      --cloud-related-border: #8c6240;
+      --cloud-related-text: #ebd3be;
       --color-pill-bg: #3b3322;
       --color-pill-border: #926d27;
       --color-pill-text: #f3d999;
@@ -155,6 +157,9 @@
     }
 
     * { box-sizing: border-box; }
+    html {
+      scrollbar-gutter: stable;
+    }
     body {
       font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
       font-size: 18px;
@@ -434,6 +439,7 @@
       gap: 8px;
       max-height: 155px;
       overflow-y: auto;
+      scrollbar-gutter: stable;
       padding: 4px 0;
     }
     .cloud-tag {
@@ -443,9 +449,10 @@
       padding: 6px 12px;
       border-radius: 999px;
       font-size: 0.95rem;
+      font-weight: 500;
       cursor: pointer;
       user-select: none;
-      transition: all 0.12s;
+      transition: background-color 0.12s, border-color 0.12s, color 0.12s;
       display: inline-flex;
       align-items: center;
       gap: 6px;
@@ -457,17 +464,16 @@
     .cloud-tag.related {
       background: var(--cloud-related-bg);
       border-color: var(--cloud-related-border);
-      font-weight: 600;
+      color: var(--cloud-related-text);
     }
     .cloud-tag.related:hover {
       background: var(--cloud-related-hover);
-      border-color: var(--cloud-hover-border);
+      border-color: var(--cloud-related-border);
     }
     .cloud-tag.active {
       background: var(--primary);
       border-color: var(--primary);
       color: #ffffff;
-      font-weight: 600;
     }
     .cloud-tag .count {
       font-size: 0.85rem;
@@ -554,6 +560,7 @@
     }
     .cap-card {
       position: relative;
+      min-width: 0;
       background: var(--surface);
       border-radius: 12px;
       padding: 14px;
@@ -1139,7 +1146,7 @@
             <span>Musi mieć wszystkie wybrane</span>
             <span id="mainTagMatchModeBadge" class="tag-mode-pill">wystarczy 1</span>
           </label>
-          <button id="clearTagFiltersBtn" class="secondary" style="padding: 5px 12px; font-size: 0.9rem; display: none;" onclick="clearTagFilters()">
+          <button id="clearTagFiltersBtn" class="secondary" style="padding: 5px 12px; font-size: 0.9rem; visibility: hidden; pointer-events: none;" onclick="clearTagFilters()">
             Wyczyść filtry tagów
           </button>
         </div>
@@ -3452,7 +3459,9 @@
 
     const cloudEl = document.getElementById('tagCloud');
     const clearBtn = document.getElementById('clearTagFiltersBtn');
-    clearBtn.style.display = activeTagFilters.size > 0 ? 'inline-block' : 'none';
+    const hasActiveTags = activeTagFilters.size > 0;
+    clearBtn.style.visibility = hasActiveTags ? 'visible' : 'hidden';
+    clearBtn.style.pointerEvents = hasActiveTags ? 'auto' : 'none';
     syncMainTagModeToggleUi();
 
     if (totalTagsCount === 0) {
@@ -5042,9 +5051,10 @@
       --sel-pill-text: #1e3a8a;
       --chip-bg: #f1f5f9;
       --chip-text: #1e293b;
-      --cloud-related-bg: #cbd5e1;
-      --cloud-related-hover: #b9c6d6;
-      --cloud-related-border: #64748b;
+      --cloud-related-bg: #f6e7d8;
+      --cloud-related-hover: #eed6be;
+      --cloud-related-border: #c99768;
+      --cloud-related-text: #4a2c12;
       --status-ok: #15803d;
       --status-warn: #b45309;
       --cap-label-text: #334155;
@@ -5075,15 +5085,19 @@
       --sel-pill-text: #bfd4ff;
       --chip-bg: #2b2f36;
       --chip-text: #d9dde5;
-      --cloud-related-bg: #1c1f24;
-      --cloud-related-hover: #24282f;
-      --cloud-related-border: #5c6675;
+      --cloud-related-bg: #3b2d22;
+      --cloud-related-hover: #483629;
+      --cloud-related-border: #8c6240;
+      --cloud-related-text: #ebd3be;
       --status-ok: #4ade80;
       --status-warn: #fbbf24;
       --cap-label-text: #cdd2dc;
       color-scheme: dark;
     }
     * { box-sizing: border-box; }
+    html {
+      scrollbar-gutter: stable;
+    }
     body {
       margin: 0;
       font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
@@ -5458,6 +5472,7 @@
       gap: 6px;
       max-height: 112px;
       overflow-y: auto;
+      scrollbar-gutter: stable;
       padding: 2px 0;
     }
     .b-tag-chip {
@@ -5473,7 +5488,7 @@
       display: inline-flex;
       align-items: center;
       gap: 4px;
-      transition: all 0.1s;
+      transition: background-color 0.1s, border-color 0.1s, color 0.1s;
     }
     .b-tag-chip:hover {
       background: var(--surface-hover);
@@ -5482,17 +5497,16 @@
     .b-tag-chip.related {
       background: var(--cloud-related-bg);
       border-color: var(--cloud-related-border);
-      font-weight: 600;
+      color: var(--cloud-related-text);
     }
     .b-tag-chip.related:hover {
       background: var(--cloud-related-hover);
-      border-color: var(--muted);
+      border-color: var(--cloud-related-border);
     }
     .b-tag-chip.active {
       background: var(--primary);
       border-color: var(--primary);
       color: #ffffff;
-      font-weight: 600;
     }
     .b-tag-chip .count {
       font-size: 0.74rem;
