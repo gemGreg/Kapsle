@@ -638,7 +638,13 @@ async def lifespan(_app: FastAPI):
         _stop_backup_scheduler()
 
 
-app = FastAPI(title="Katalog i Analizator Kapsli", lifespan=lifespan)
+app = FastAPI(
+    title="Katalog i Analizator Kapsli",
+    lifespan=lifespan,
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+)
 
 
 class GoogleLoginPayload(BaseModel):
