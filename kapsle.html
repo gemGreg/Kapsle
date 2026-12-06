@@ -384,6 +384,44 @@
       font-weight: 600;
       color: var(--muted);
     }
+    .tag-cloud-controls {
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .tag-mode-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      color: var(--muted);
+      cursor: pointer;
+      user-select: none;
+    }
+    .tag-mode-toggle input[type="checkbox"] {
+      width: 15px;
+      height: 15px;
+      margin: 0;
+      cursor: pointer;
+      accent-color: var(--primary);
+    }
+    .tag-mode-pill {
+      display: inline-block;
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 0.74rem;
+      font-weight: 700;
+      background: var(--chip-bg, var(--cloud-bg));
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+    .tag-mode-pill.is-and {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #ffffff;
+    }
     .tag-cloud {
       display: flex;
       flex-wrap: wrap;
@@ -1080,9 +1118,16 @@
     <div class="tag-cloud-section">
       <div class="tag-cloud-header">
         <span>🏷️ Filtruj według chmury tagów (kliknij tagi, aby przefiltrować):</span>
-        <button id="clearTagFiltersBtn" class="secondary" style="padding: 5px 12px; font-size: 0.9rem; display: none;" onclick="clearTagFilters()">
-          Wyczyść filtry tagów
-        </button>
+        <div class="tag-cloud-controls">
+          <label class="tag-mode-toggle" title="Odznaczone: pokaż kapsle z którymkolwiek z wybranych tagów • Zaznaczone: pokaż tylko kapsle mające wszystkie wybrane tagi jednocześnie">
+            <input type="checkbox" id="mainTagMatchAllCheckbox" onchange="setMainTagMatchAll(this.checked)" />
+            <span>Musi mieć wszystkie wybrane</span>
+            <span id="mainTagMatchModeBadge" class="tag-mode-pill">wystarczy 1</span>
+          </label>
+          <button id="clearTagFiltersBtn" class="secondary" style="padding: 5px 12px; font-size: 0.9rem; display: none;" onclick="clearTagFilters()">
+            Wyczyść filtry tagów
+          </button>
+        </div>
       </div>
       <div class="tag-cloud" id="tagCloud"></div>
     </div>
@@ -2186,6 +2231,7 @@
   let lastCondensedOrderedIds = [];
   let lastBoxesOrderedIds = [];
   let activeTagFilters = new Set();
+  let activeTagMatchAll = false;
   let activeColorFilters = new Set();
   let visibleCapIds = [];
   let activeObjectUrls = [];
@@ -3362,6 +3408,7 @@
     const cloudEl = document.getElementById('tagCloud');
     const clearBtn = document.getElementById('clearTagFiltersBtn');
     clearBtn.style.display = activeTagFilters.size > 0 ? 'inline-block' : 'none';
+    syncMainTagModeToggleUi();
 
     if (tagCounts.size === 0) {
       cloudEl.innerHTML = '<span style="font-size:0.95rem; color:var(--muted);">Brak przypisanych tagów.</span>';
@@ -3391,6 +3438,27 @@
     });
   }
 
+  function applyTagModeBadgeUi(badgeEl, isMatchAll) {
+    if (!badgeEl) return;
+    badgeEl.textContent = isMatchAll ? 'wszystkie' : 'wystarczy 1';
+    badgeEl.classList.toggle('is-and', Boolean(isMatchAll));
+  }
+
+  function syncMainTagModeToggleUi() {
+    const cb = document.getElementById('mainTagMatchAllCheckbox');
+    const badge = document.getElementById('mainTagMatchModeBadge');
+    if (cb) cb.checked = activeTagMatchAll;
+    applyTagModeBadgeUi(badge, activeTagMatchAll);
+  }
+
+  function setMainTagMatchAll(matchAll) {
+    activeTagMatchAll = Boolean(matchAll);
+    syncMainTagModeToggleUi();
+    if (activeTagFilters.size > 0) {
+      resetCatalogPaginationAndRender();
+    }
+  }
+
   function clearTagFilters() {
     activeTagFilters.clear();
     resetCatalogPaginationAndRender();
@@ -3404,13 +3472,19 @@
     return tags[0] || '\uffff';
   }
 
-  function capMatchesAnySelectedTag(cap, selectedTagSet) {
+  function capMatchesSelectedTags(cap, selectedTagSet, matchAll = false) {
     if (!selectedTagSet || selectedTagSet.size === 0) return true;
     const capTags = new Set(
       (cap.tags || [])
         .map(t => String(t).trim().toLowerCase())
         .filter(Boolean)
     );
+    if (matchAll) {
+      for (const tag of selectedTagSet) {
+        if (!capTags.has(tag)) return false;
+      }
+      return true;
+    }
     for (const tag of selectedTagSet) {
       if (capTags.has(tag)) return true;
     }
@@ -3563,7 +3637,7 @@
     }
 
     if (activeTagFilters.size > 0) {
-      caps = caps.filter(c => capMatchesAnySelectedTag(c, activeTagFilters));
+      caps = caps.filter(c => capMatchesSelectedTags(c, activeTagFilters, activeTagMatchAll));
     }
 
     if (query) {
@@ -5293,6 +5367,44 @@
       font-weight: 700;
       color: var(--muted);
     }
+    .tag-cloud-controls {
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .tag-mode-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: var(--muted);
+      cursor: pointer;
+      user-select: none;
+    }
+    .tag-mode-toggle input[type="checkbox"] {
+      width: 14px;
+      height: 14px;
+      margin: 0;
+      cursor: pointer;
+      accent-color: var(--primary);
+    }
+    .tag-mode-pill {
+      display: inline-block;
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 0.72rem;
+      font-weight: 700;
+      background: var(--chip-bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+    .tag-mode-pill.is-and {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #ffffff;
+    }
     .b-tag-cloud {
       display: flex;
       flex-wrap: wrap;
@@ -5539,7 +5651,9 @@
   let boxesShowLabels = true;
   let renamingBoxId = null;
   let boxesAssignedTagFilters = new Set();
+  let boxesAssignedTagMatchAll = false;
   let boxesUnassignedTagFilters = new Set();
+  let boxesUnassignedTagMatchAll = false;
 
   function revokeBoxesWindowObjectUrls() {
     revokePopupObjectUrls(boxesWindowObjectUrls);
@@ -5557,11 +5671,11 @@
     syncPopupSelectionUi(popupDoc, 'boxesSelectedCount', '.b-assign-sel-btn', '+ Włóż zaznaczone');
   }
 
-  function filterCapsForBoxesView(caps, searchQuery, boxNameById, sortMode, activeTagSet = null) {
+  function filterCapsForBoxesView(caps, searchQuery, boxNameById, sortMode, activeTagSet = null, matchAll = false) {
     let filtered = caps;
 
     if (activeTagSet && activeTagSet.size > 0) {
-      filtered = filtered.filter(c => capMatchesAnySelectedTag(c, activeTagSet));
+      filtered = filtered.filter(c => capMatchesSelectedTags(c, activeTagSet, matchAll));
     }
 
     const q = (searchQuery || '').trim().toLowerCase();
@@ -5580,7 +5694,7 @@
     return sortCapsList(filtered, sortMode, boxNameById);
   }
 
-  function buildBoxesTagFilterBar(popupDoc, titleText, capsPool, activeFilterSet, extraClass = '', onFilterChange = () => renderBoxesWindow()) {
+  function buildBoxesTagFilterBar(popupDoc, titleText, capsPool, activeFilterSet, extraClass = '', onFilterChange = () => renderBoxesWindow(), modeOpts = {}) {
     const tagCounts = new Map();
     capsPool.forEach(cap => {
       (cap.tags || []).forEach(tag => {
@@ -5607,6 +5721,33 @@
     titleSpan.textContent = titleText;
     header.appendChild(titleSpan);
 
+    const controls = popupDoc.createElement('div');
+    controls.className = 'tag-cloud-controls';
+
+    if (typeof modeOpts.onToggleMatchAll === 'function') {
+      const isMatchAll = Boolean(modeOpts.matchAll);
+      const toggleLabel = popupDoc.createElement('label');
+      toggleLabel.className = 'tag-mode-toggle';
+      toggleLabel.title = 'Odznaczone: pokaż kapsle z którymkolwiek z wybranych tagów • Zaznaczone: pokaż tylko kapsle mające wszystkie wybrane tagi jednocześnie';
+
+      const checkbox = popupDoc.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.checked = isMatchAll;
+      checkbox.onchange = () => modeOpts.onToggleMatchAll(checkbox.checked);
+
+      const textSpan = popupDoc.createElement('span');
+      textSpan.textContent = 'Musi mieć wszystkie wybrane';
+
+      const pill = popupDoc.createElement('span');
+      pill.className = 'tag-mode-pill';
+      applyTagModeBadgeUi(pill, isMatchAll);
+
+      toggleLabel.appendChild(checkbox);
+      toggleLabel.appendChild(textSpan);
+      toggleLabel.appendChild(pill);
+      controls.appendChild(toggleLabel);
+    }
+
     if (activeFilterSet.size > 0) {
       const clearBtn = popupDoc.createElement('button');
       clearBtn.type = 'button';
@@ -5618,7 +5759,11 @@
         activeFilterSet.clear();
         onFilterChange();
       };
-      header.appendChild(clearBtn);
+      controls.appendChild(clearBtn);
+    }
+
+    if (controls.childNodes.length > 0) {
+      header.appendChild(controls);
     }
 
     bar.appendChild(header);
@@ -5856,7 +6001,16 @@
           popupDoc,
           '🏷️ Filtruj kapsle w pudełkach według tagów:',
           assignedAllCaps,
-          boxesAssignedTagFilters
+          boxesAssignedTagFilters,
+          '',
+          () => renderBoxesWindow(),
+          {
+            matchAll: boxesAssignedTagMatchAll,
+            onToggleMatchAll: (checked) => {
+              boxesAssignedTagMatchAll = checked;
+              renderBoxesWindow();
+            }
+          }
         )
       );
 
@@ -5864,7 +6018,14 @@
 
       allBoxes.forEach(box => {
         const boxRawCaps = allCaps.filter(c => c.boxId === box.id);
-        const boxCaps = filterCapsForBoxesView(boxRawCaps, boxesSearchQuery, boxNameById, sortMode, boxesAssignedTagFilters);
+        const boxCaps = filterCapsForBoxesView(
+          boxRawCaps,
+          boxesSearchQuery,
+          boxNameById,
+          sortMode,
+          boxesAssignedTagFilters,
+          boxesAssignedTagMatchAll
+        );
 
         const sectionEl = popupDoc.createElement('section');
         sectionEl.className = 'c-section';
@@ -6013,7 +6174,15 @@
       '🏷️ Filtruj kapsle bez pudełka według tagów:',
       unassignedAllCaps,
       boxesUnassignedTagFilters,
-      'in-section'
+      'in-section',
+      () => renderBoxesWindow(),
+      {
+        matchAll: boxesUnassignedTagMatchAll,
+        onToggleMatchAll: (checked) => {
+          boxesUnassignedTagMatchAll = checked;
+          renderBoxesWindow();
+        }
+      }
     );
     const hasUnassignedFilter = Boolean(boxesSearchQuery.trim()) || boxesUnassignedTagFilters.size > 0;
 
@@ -6023,7 +6192,8 @@
       boxesSearchQuery,
       boxNameById,
       sortMode,
-      boxesUnassignedTagFilters
+      boxesUnassignedTagFilters,
+      boxesUnassignedTagMatchAll
     );
     const unassignedSection = popupDoc.createElement('section');
     unassignedSection.className = 'c-section b-unassigned';
@@ -6245,6 +6415,7 @@
   let adminPreviewSelectedEmail = '';
   let adminPreviewData = null; // { user, caps, boxes }
   let adminPreviewTagFilters = new Set();
+  let adminPreviewTagMatchAll = false;
 
   function closeAdminPreviewWindow() {
     if (adminPreviewWindowRef && !adminPreviewWindowRef.closed) {
@@ -6255,6 +6426,7 @@
     adminPreviewSelectedEmail = '';
     adminPreviewData = null;
     adminPreviewTagFilters.clear();
+    adminPreviewTagMatchAll = false;
   }
 
   function setAdminPreviewStatus(message, isWarning = false) {
@@ -6363,23 +6535,23 @@
     container.appendChild(
       buildBoxesTagFilterBar(
         popupDoc,
-        '🏷️ Filtruj według tagów (OR):',
+        '🏷️ Filtruj według tagów:',
         allCaps,
         adminPreviewTagFilters,
         '',
-        () => renderAdminPreviewContent()
+        () => renderAdminPreviewContent(),
+        {
+          matchAll: adminPreviewTagMatchAll,
+          onToggleMatchAll: (checked) => {
+            adminPreviewTagMatchAll = checked;
+            renderAdminPreviewContent();
+          }
+        }
       )
     );
 
     const visibleCaps = allCaps
-      .filter(cap => {
-        if (adminPreviewTagFilters.size === 0) return true;
-        const capTagSet = new Set((cap.tags || []).map(t => String(t).trim().toLowerCase()).filter(Boolean));
-        for (const tag of adminPreviewTagFilters) {
-          if (capTagSet.has(tag)) return true;
-        }
-        return false;
-      })
+      .filter(cap => capMatchesSelectedTags(cap, adminPreviewTagFilters, adminPreviewTagMatchAll))
       .sort((a, b) => (b.id || 0) - (a.id || 0));
 
     if (summaryEl) {
