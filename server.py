@@ -269,6 +269,12 @@ def init_db() -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_caps_user ON caps(user_id);
             CREATE INDEX IF NOT EXISTS idx_caps_user_box ON caps(user_id, box_id);
+
+            CREATE TABLE IF NOT EXISTS user_preferences (
+                user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                prefs_json TEXT NOT NULL DEFAULT '{}',
+                updated_at INTEGER NOT NULL
+            );
             """
         )
 
@@ -679,6 +685,51 @@ class BulkPutCapsPayload(BaseModel):
     caps: list[BulkPutCapItem]
 
 
+ALLOWED_UI_HEIGHT_KEYS = {
+    "mainTagCloudHeight",
+    "boxesAssignedTagCloudHeight",
+    "boxesUnassignedTagCloudHeight",
+    "adminPreviewTagCloudHeight",
+}
+UI_HEIGHT_MIN_PX = 52
+UI_HEIGHT_MAX_PX = 900
+
+
+def _sanitize_ui_heights(raw: Any) -> dict[str, int]:
+    if not isinstance(raw, dict):
+        return {}
+    cleaned: dict[str, int] = {}
+    for key, val in raw.items():
+        if key not in ALLOWED_UI_HEIGHT_KEYS or val is None or isinstance(val, bool):
+            continue
+        try:
+            num = int(round(float(val)))
+        except (TypeError, ValueError):
+            continue
+        cleaned[key] = max(UI_HEIGHT_MIN_PX, min(UI_HEIGHT_MAX_PX, num))
+    return cleaned
+
+
+def _load_user_preferences(conn: sqlite3.Connection, user_id: int) -> dict[str, Any]:
+    row = conn.execute(
+        "SELECT prefs_json FROM user_preferences WHERE user_id = ?",
+        (user_id,),
+    ).fetchone()
+    if not row:
+        return {"uiHeights": {}}
+    try:
+        parsed = json.loads(row["prefs_json"] or "{}")
+    except Exception:
+        parsed = {}
+    if not isinstance(parsed, dict):
+        parsed = {}
+    return {"uiHeights": _sanitize_ui_heights(parsed.get("uiHeights"))}
+
+
+class UserPreferencesPayload(BaseModel):
+    uiHeights: dict[str, int | float | None] = {}
+
+
 @app.get("/")
 def serve_index() -> FileResponse:
     if not INDEX_HTML_PATH.is_file():
@@ -774,12 +825,51 @@ def get_user_state(user: dict[str, Any] = Depends(require_user)) -> dict[str, An
         cap_rows = conn.execute("SELECT * FROM caps WHERE user_id = ? ORDER BY id ASC", (uid,)).fetchall()
         box_rows = conn.execute("SELECT * FROM boxes WHERE user_id = ? ORDER BY id ASC", (uid,)).fetchall()
         src_rows = conn.execute("SELECT * FROM source_images WHERE user_id = ? ORDER BY id ASC", (uid,)).fetchall()
+        prefs = _load_user_preferences(conn, uid)
 
     return {
         "caps": [_serialize_cap(r) for r in cap_rows],
         "boxes": [_serialize_box(r) for r in box_rows],
         "sourceImages": [_serialize_source_image(r) for r in src_rows],
+        "preferences": prefs,
     }
+
+
+@app.get("/api/preferences")
+def get_user_preferences(user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+    with get_db() as conn:
+        return _load_user_preferences(conn, user["id"])
+
+
+@app.put("/api/preferences")
+def update_user_preferences(
+    payload: UserPreferencesPayload,
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    uid = user["id"]
+    now = _now_ms()
+    with _db_lock, get_db() as conn:
+        current = _load_user_preferences(conn, uid)
+        heights = dict(current.get("uiHeights") or {})
+        for key, raw_val in payload.uiHeights.items():
+            if key not in ALLOWED_UI_HEIGHT_KEYS:
+                continue
+            if raw_val is None:
+                heights.pop(key, None)
+            else:
+                heights[key] = max(UI_HEIGHT_MIN_PX, min(UI_HEIGHT_MAX_PX, int(round(raw_val))))
+        updated_prefs = {"uiHeights": heights}
+        conn.execute(
+            """
+            INSERT INTO user_preferences (user_id, prefs_json, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET
+                prefs_json = excluded.prefs_json,
+                updated_at = excluded.updated_at
+            """,
+            (uid, json.dumps(updated_prefs), now),
+        )
+    return updated_prefs
 
 
 def _cap_image_file_response(row: sqlite3.Row | None) -> FileResponse:

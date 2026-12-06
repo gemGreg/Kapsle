@@ -436,11 +436,44 @@
     .tag-cloud {
       display: flex;
       flex-wrap: wrap;
+      align-content: flex-start;
+      align-items: flex-start;
       gap: 8px;
+      min-height: 52px;
       max-height: 155px;
       overflow-y: auto;
       scrollbar-gutter: stable;
       padding: 4px 0;
+    }
+    .tag-splitter {
+      position: relative;
+      height: 14px;
+      margin: 6px 0 -10px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: ns-resize;
+      touch-action: none;
+      user-select: none;
+      border-radius: 6px;
+      transition: background-color 0.12s;
+    }
+    .tag-splitter:hover,
+    .tag-splitter.dragging {
+      background: var(--surface-hover);
+    }
+    .tag-splitter::before {
+      content: "";
+      width: 52px;
+      height: 4px;
+      border-radius: 999px;
+      background: var(--border);
+      transition: background-color 0.12s, width 0.12s;
+    }
+    .tag-splitter:hover::before,
+    .tag-splitter.dragging::before {
+      width: 74px;
+      background: var(--primary);
     }
     .cloud-tag {
       background: var(--cloud-bg);
@@ -557,6 +590,7 @@
       display: grid;
       grid-template-columns: repeat(auto-fill, minmax(205px, 1fr));
       gap: 18px;
+      min-height: 160px;
     }
     .cap-card {
       position: relative;
@@ -1152,6 +1186,7 @@
         </div>
       </div>
       <div class="tag-cloud" id="tagCloud"></div>
+      <div id="mainTagCloudSplitter" class="tag-splitter" role="separator" aria-orientation="horizontal" title="Przeciągnij w górę lub w dół, aby zmienić wysokość okna tagów • Kliknij dwukrotnie, aby zresetować"></div>
     </div>
   </div>
 
@@ -1388,10 +1423,155 @@
     googleClientId: '',
     allowlistConfigured: false
   };
-  let serverStateCache = null; // { caps, boxes, sourceImages, capsById, boxesById, sourcesById }
+  let serverStateCache = null; // { caps, boxes, sourceImages, capsById, boxesById, sourcesById, preferences }
   let serverStateLoadPromise = null;
   let googleGsiLoadPromise = null;
   let googleGsiInitialized = false;
+
+  const UI_HEIGHT_STORAGE_KEY = 'kapsleUiHeights_v1';
+  const TAG_CLOUD_MIN_HEIGHT_PX = 52;
+  const TAG_CLOUD_MAX_HEIGHT_PX = 900;
+  const DEFAULT_UI_TAG_CLOUD_HEIGHTS = {
+    mainTagCloudHeight: null,
+    boxesAssignedTagCloudHeight: null,
+    boxesUnassignedTagCloudHeight: null,
+    adminPreviewTagCloudHeight: null
+  };
+  let uiTagCloudHeights = { ...DEFAULT_UI_TAG_CLOUD_HEIGHTS };
+
+  function normalizeUiHeightsMap(raw) {
+    const normalized = { ...DEFAULT_UI_TAG_CLOUD_HEIGHTS };
+    if (!raw || typeof raw !== 'object') return normalized;
+    Object.keys(DEFAULT_UI_TAG_CLOUD_HEIGHTS).forEach(key => {
+      const val = raw[key];
+      if (val != null && typeof val !== 'boolean' && Number.isFinite(Number(val))) {
+        normalized[key] = Math.max(TAG_CLOUD_MIN_HEIGHT_PX, Math.min(TAG_CLOUD_MAX_HEIGHT_PX, Math.round(Number(val))));
+      }
+    });
+    return normalized;
+  }
+
+  function applySavedTagCloudHeight(el, layoutKey) {
+    if (!el || !layoutKey) return;
+    const saved = uiTagCloudHeights[layoutKey];
+    if (typeof saved === 'number' && Number.isFinite(saved)) {
+      const clamped = Math.max(TAG_CLOUD_MIN_HEIGHT_PX, Math.min(TAG_CLOUD_MAX_HEIGHT_PX, Math.round(saved)));
+      el.style.height = `${clamped}px`;
+      el.style.maxHeight = 'none';
+    } else {
+      el.style.height = '';
+      el.style.maxHeight = '';
+    }
+  }
+
+  function syncUiTagCloudHeightsFromActiveSource() {
+    if (storageMode === 'server' && serverAuthState.authenticated) {
+      uiTagCloudHeights = normalizeUiHeightsMap(serverStateCache?.preferences?.uiHeights);
+    } else {
+      let localParsed = null;
+      try {
+        localParsed = JSON.parse(localStorage.getItem(UI_HEIGHT_STORAGE_KEY) || 'null');
+      } catch (_) {}
+      uiTagCloudHeights = normalizeUiHeightsMap(localParsed);
+    }
+    applySavedTagCloudHeight(document.getElementById('tagCloud'), 'mainTagCloudHeight');
+  }
+
+  async function saveUiTagCloudHeight(layoutKey, heightPx) {
+    if (!(layoutKey in DEFAULT_UI_TAG_CLOUD_HEIGHTS)) return;
+    const nextVal = heightPx == null
+      ? null
+      : Math.max(TAG_CLOUD_MIN_HEIGHT_PX, Math.min(TAG_CLOUD_MAX_HEIGHT_PX, Math.round(Number(heightPx))));
+    uiTagCloudHeights[layoutKey] = nextVal;
+
+    if (storageMode === 'server' && serverAuthState.authenticated) {
+      if (serverStateCache) {
+        if (!serverStateCache.preferences || typeof serverStateCache.preferences !== 'object') {
+          serverStateCache.preferences = { uiHeights: {} };
+        }
+        serverStateCache.preferences.uiHeights = { ...(serverStateCache.preferences.uiHeights || {}) };
+        if (nextVal == null) {
+          delete serverStateCache.preferences.uiHeights[layoutKey];
+        } else {
+          serverStateCache.preferences.uiHeights[layoutKey] = nextVal;
+        }
+      }
+      try {
+        await serverApiFetch('/api/preferences', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ uiHeights: { [layoutKey]: nextVal } })
+        });
+      } catch (err) {
+        console.warn('Nie udało się zapisać układu w bazie:', err);
+      }
+      return;
+    }
+
+    try {
+      const toStore = {};
+      Object.entries(uiTagCloudHeights).forEach(([k, v]) => {
+        if (typeof v === 'number' && Number.isFinite(v)) toStore[k] = v;
+      });
+      localStorage.setItem(UI_HEIGHT_STORAGE_KEY, JSON.stringify(toStore));
+    } catch (_) {}
+  }
+
+  function wireVerticalTagSplitter(targetDoc, targetWin, targetEl, splitterEl, layoutKey) {
+    if (!targetDoc || !targetEl || !splitterEl || !layoutKey) return;
+    const winObj = targetWin || targetDoc.defaultView || window;
+    applySavedTagCloudHeight(targetEl, layoutKey);
+
+    splitterEl.onpointerdown = (e) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      e.preventDefault();
+      const startY = e.clientY;
+      const startHeight = targetEl.getBoundingClientRect().height;
+      const dynamicMax = Math.max(
+        TAG_CLOUD_MIN_HEIGHT_PX + 120,
+        Math.min(TAG_CLOUD_MAX_HEIGHT_PX, (winObj.innerHeight || 800) - 140)
+      );
+      let latestHeight = null;
+
+      splitterEl.classList.add('dragging');
+      const prevBodyCursor = targetDoc.body ? targetDoc.body.style.cursor : '';
+      if (targetDoc.body) targetDoc.body.style.cursor = 'ns-resize';
+
+      const onMove = (moveEvent) => {
+        const deltaY = moveEvent.clientY - startY;
+        const nextHeight = Math.max(
+          TAG_CLOUD_MIN_HEIGHT_PX,
+          Math.min(dynamicMax, Math.round(startHeight + deltaY))
+        );
+        targetEl.style.height = `${nextHeight}px`;
+        targetEl.style.maxHeight = 'none';
+        latestHeight = nextHeight;
+      };
+
+      const finishDrag = () => {
+        targetDoc.removeEventListener('pointermove', onMove);
+        targetDoc.removeEventListener('pointerup', finishDrag);
+        targetDoc.removeEventListener('pointercancel', finishDrag);
+        winObj.removeEventListener('blur', finishDrag);
+        splitterEl.classList.remove('dragging');
+        if (targetDoc.body) targetDoc.body.style.cursor = prevBodyCursor;
+        if (latestHeight !== null) {
+          saveUiTagCloudHeight(layoutKey, latestHeight);
+        }
+      };
+
+      targetDoc.addEventListener('pointermove', onMove);
+      targetDoc.addEventListener('pointerup', finishDrag);
+      targetDoc.addEventListener('pointercancel', finishDrag);
+      winObj.addEventListener('blur', finishDrag);
+    };
+
+    splitterEl.ondblclick = () => {
+      uiTagCloudHeights[layoutKey] = null;
+      applySavedTagCloudHeight(targetEl, layoutKey);
+      saveUiTagCloudHeight(layoutKey, null);
+    };
+  }
 
   function resolveAbsoluteMediaUrl(url) {
     if (!url) return '';
@@ -1406,14 +1586,19 @@
     const caps = Array.isArray(payload?.caps) ? payload.caps : [];
     const boxes = Array.isArray(payload?.boxes) ? payload.boxes : [];
     const sourceImages = Array.isArray(payload?.sourceImages) ? payload.sourceImages : [];
+    const preferences = {
+      uiHeights: normalizeUiHeightsMap(payload?.preferences?.uiHeights)
+    };
     serverStateCache = {
       caps,
       boxes,
       sourceImages,
+      preferences,
       capsById: new Map(caps.map(c => [c.id, c])),
       boxesById: new Map(boxes.map(b => [b.id, b])),
       sourcesById: new Map(sourceImages.map(s => [s.id, s]))
     };
+    syncUiTagCloudHeightsFromActiveSource();
     return serverStateCache;
   }
 
@@ -1439,6 +1624,7 @@
       serverAuthState.user = null;
       serverStateCache = null;
       if (typeof closeAdminPreviewWindow === 'function') closeAdminPreviewWindow();
+      syncUiTagCloudHeightsFromActiveSource();
       refreshAuthBarUi();
       throw new Error("Sesja wygasła lub wymagane jest ponowne logowanie Google.");
     }
@@ -1734,6 +1920,7 @@
     boxesAssignedTagFilters.clear();
     boxesUnassignedTagFilters.clear();
     catalogRenderLimit = CATALOG_PAGE_SIZE;
+    syncUiTagCloudHeightsFromActiveSource();
   }
 
   function loadGoogleGsiScript() {
@@ -1911,6 +2098,7 @@
     if (window.location.protocol !== 'http:' && window.location.protocol !== 'https:') {
       storageMode = 'local';
       serverAuthState.available = false;
+      syncUiTagCloudHeightsFromActiveSource();
       await refreshAuthBarUi();
       return;
     }
@@ -1932,10 +2120,12 @@
         await ensureServerStateLoaded(true);
       } else {
         storageMode = 'local';
+        syncUiTagCloudHeightsFromActiveSource();
       }
     } catch (_) {
       storageMode = 'local';
       serverAuthState.available = false;
+      syncUiTagCloudHeightsFromActiveSource();
     }
 
     await refreshAuthBarUi();
@@ -2523,6 +2713,13 @@
   }
 
   window.addEventListener('DOMContentLoaded', async () => {
+    wireVerticalTagSplitter(
+      document,
+      window,
+      document.getElementById('tagCloud'),
+      document.getElementById('mainTagCloudSplitter'),
+      'mainTagCloudHeight'
+    );
     await checkServerAuthAndInit();
     await initDatabase();
     await renderCatalog();
@@ -3463,6 +3660,7 @@
     clearBtn.style.visibility = hasActiveTags ? 'visible' : 'hidden';
     clearBtn.style.pointerEvents = hasActiveTags ? 'auto' : 'none';
     syncMainTagModeToggleUi();
+    applySavedTagCloudHeight(cloudEl, 'mainTagCloudHeight');
 
     if (totalTagsCount === 0) {
       cloudEl.innerHTML = '<span style="font-size:0.95rem; color:var(--muted);">Brak przypisanych tagów.</span>';
@@ -5234,6 +5432,7 @@
       border: 1px solid var(--border);
       border-radius: 10px;
       padding: 10px 12px;
+      min-height: 86px;
       box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1);
     }
     .c-section.b-unassigned {
@@ -5292,6 +5491,7 @@
       flex-wrap: wrap;
       gap: 6px;
       align-items: flex-start;
+      min-height: 76px;
     }
     .c-cap {
       position: relative;
@@ -5469,11 +5669,44 @@
     .b-tag-cloud {
       display: flex;
       flex-wrap: wrap;
+      align-content: flex-start;
+      align-items: flex-start;
       gap: 6px;
+      min-height: 52px;
       max-height: 112px;
       overflow-y: auto;
       scrollbar-gutter: stable;
       padding: 2px 0;
+    }
+    .tag-splitter {
+      position: relative;
+      height: 12px;
+      margin: 5px 0 -4px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: ns-resize;
+      touch-action: none;
+      user-select: none;
+      border-radius: 6px;
+      transition: background-color 0.12s;
+    }
+    .tag-splitter:hover,
+    .tag-splitter.dragging {
+      background: var(--surface-hover);
+    }
+    .tag-splitter::before {
+      content: "";
+      width: 44px;
+      height: 3px;
+      border-radius: 999px;
+      background: var(--border);
+      transition: background-color 0.12s, width 0.12s;
+    }
+    .tag-splitter:hover::before,
+    .tag-splitter.dragging::before {
+      width: 64px;
+      background: var(--primary);
     }
     .b-tag-chip {
       background: var(--chip-bg);
@@ -5870,6 +6103,17 @@
     }
 
     bar.appendChild(cloud);
+
+    if (modeOpts.layoutKey) {
+      const splitter = popupDoc.createElement('div');
+      splitter.className = 'tag-splitter';
+      splitter.setAttribute('role', 'separator');
+      splitter.setAttribute('aria-orientation', 'horizontal');
+      splitter.title = 'Przeciągnij w górę lub w dół, aby zmienić wysokość okna tagów • Kliknij dwukrotnie, aby zresetować';
+      bar.appendChild(splitter);
+      wireVerticalTagSplitter(popupDoc, popupDoc.defaultView || window, cloud, splitter, modeOpts.layoutKey);
+    }
+
     return bar;
   }
 
@@ -6074,6 +6318,7 @@
           '',
           () => renderBoxesWindow(),
           {
+            layoutKey: 'boxesAssignedTagCloudHeight',
             matchAll: boxesAssignedTagMatchAll,
             onToggleMatchAll: (checked) => {
               boxesAssignedTagMatchAll = checked;
@@ -6246,6 +6491,7 @@
       'in-section',
       () => renderBoxesWindow(),
       {
+        layoutKey: 'boxesUnassignedTagCloudHeight',
         matchAll: boxesUnassignedTagMatchAll,
         onToggleMatchAll: (checked) => {
           boxesUnassignedTagMatchAll = checked;
@@ -6610,6 +6856,7 @@
         '',
         () => renderAdminPreviewContent(),
         {
+          layoutKey: 'adminPreviewTagCloudHeight',
           matchAll: adminPreviewTagMatchAll,
           onToggleMatchAll: (checked) => {
             adminPreviewTagMatchAll = checked;
