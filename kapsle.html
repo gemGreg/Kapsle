@@ -3435,7 +3435,8 @@
     }
 
     const sortedTags = [...displayCounts.entries()].sort((a, b) => {
-      if (b[1] !== a[1]) return b[1] - a[1];
+      const globalDiff = (allTagCounts.get(b[0]) || 0) - (allTagCounts.get(a[0]) || 0);
+      if (globalDiff !== 0) return globalDiff;
       return a[0].localeCompare(b[0], 'pl');
     });
 
