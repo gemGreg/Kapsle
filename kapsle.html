@@ -87,6 +87,9 @@
       --pill-text: #1e293b;
       --cloud-bg: #f1f5f9;
       --cloud-hover-border: #64748b;
+      --cloud-related-bg: #cbd5e1;
+      --cloud-related-hover: #b9c6d6;
+      --cloud-related-border: #64748b;
       --color-pill-bg: #fef3c7;
       --color-pill-border: #d97706;
       --color-pill-text: #78350f;
@@ -128,6 +131,9 @@
       --pill-text: #d9dde5;
       --cloud-bg: #2b2f36;
       --cloud-hover-border: #6b7280;
+      --cloud-related-bg: #1c1f24;
+      --cloud-related-hover: #24282f;
+      --cloud-related-border: #5c6675;
       --color-pill-bg: #3b3322;
       --color-pill-border: #926d27;
       --color-pill-text: #f3d999;
@@ -446,6 +452,15 @@
     }
     .cloud-tag:hover {
       background: var(--surface-hover);
+      border-color: var(--cloud-hover-border);
+    }
+    .cloud-tag.related {
+      background: var(--cloud-related-bg);
+      border-color: var(--cloud-related-border);
+      font-weight: 600;
+    }
+    .cloud-tag.related:hover {
+      background: var(--cloud-related-hover);
       border-color: var(--cloud-hover-border);
     }
     .cloud-tag.active {
@@ -1123,10 +1138,6 @@
             <input type="checkbox" id="mainTagMatchAllCheckbox" onchange="setMainTagMatchAll(this.checked)" />
             <span>Musi mieć wszystkie wybrane</span>
             <span id="mainTagMatchModeBadge" class="tag-mode-pill">wystarczy 1</span>
-          </label>
-          <label class="tag-mode-toggle" title="Gdy zaznaczone i wybrano tagi: lista pokazuje tylko tagi występujące razem z wybranymi na pasujących kapslach">
-            <input type="checkbox" id="mainTagNarrowCloudCheckbox" onchange="setMainTagNarrowCloud(this.checked)" />
-            <span>Tylko powiązane tagi</span>
           </label>
           <button id="clearTagFiltersBtn" class="secondary" style="padding: 5px 12px; font-size: 0.9rem; display: none;" onclick="clearTagFilters()">
             Wyczyść filtry tagów
@@ -2236,7 +2247,6 @@
   let lastBoxesOrderedIds = [];
   let activeTagFilters = new Set();
   let activeTagMatchAll = false;
-  let activeTagNarrowCloud = false;
   let activeColorFilters = new Set();
   let visibleCapIds = [];
   let activeObjectUrls = [];
@@ -3393,7 +3403,7 @@
     `;
   }
 
-  function computeTagCloudEntries(capsPool, activeFilterSet, matchAll = false, narrowToMatched = false) {
+  function computeTagCloudEntries(capsPool, activeFilterSet, matchAll = false) {
     const allTagCounts = new Map();
     capsPool.forEach(cap => {
       const capTags = new Set(
@@ -3412,43 +3422,32 @@
       }
     }
 
-    let displayCounts = allTagCounts;
-    if (narrowToMatched && activeFilterSet.size > 0) {
-      const matchedCounts = new Map();
+    const relatedTags = new Set();
+    if (activeFilterSet.size > 0) {
       capsPool.forEach(cap => {
         if (!capMatchesSelectedTags(cap, activeFilterSet, matchAll)) return;
-        const capTags = new Set(
-          (cap.tags || [])
-            .map(t => String(t).trim().toLowerCase())
-            .filter(Boolean)
-        );
-        capTags.forEach(clean => {
-          matchedCounts.set(clean, (matchedCounts.get(clean) || 0) + 1);
+        (cap.tags || []).forEach(t => {
+          const clean = String(t).trim().toLowerCase();
+          if (clean && !activeFilterSet.has(clean)) {
+            relatedTags.add(clean);
+          }
         });
       });
-      for (const activeTag of activeFilterSet) {
-        if (!matchedCounts.has(activeTag)) {
-          matchedCounts.set(activeTag, 0);
-        }
-      }
-      displayCounts = matchedCounts;
     }
 
-    const sortedTags = [...displayCounts.entries()].sort((a, b) => {
-      const globalDiff = (allTagCounts.get(b[0]) || 0) - (allTagCounts.get(a[0]) || 0);
-      if (globalDiff !== 0) return globalDiff;
+    const sortedTags = [...allTagCounts.entries()].sort((a, b) => {
+      if (b[1] !== a[1]) return b[1] - a[1];
       return a[0].localeCompare(b[0], 'pl');
     });
 
-    return { totalTagsCount: allTagCounts.size, sortedTags };
+    return { totalTagsCount: allTagCounts.size, sortedTags, relatedTags };
   }
 
   function renderTagCloud(allCaps) {
-    const { totalTagsCount, sortedTags } = computeTagCloudEntries(
+    const { totalTagsCount, sortedTags, relatedTags } = computeTagCloudEntries(
       allCaps,
       activeTagFilters,
-      activeTagMatchAll,
-      activeTagNarrowCloud
+      activeTagMatchAll
     );
 
     const cloudEl = document.getElementById('tagCloud');
@@ -3465,7 +3464,8 @@
     sortedTags.forEach(([tag, count]) => {
       const chip = document.createElement('span');
       const isActive = activeTagFilters.has(tag);
-      chip.className = `cloud-tag ${isActive ? 'active' : ''}`;
+      const isRelated = !isActive && relatedTags.has(tag);
+      chip.className = `cloud-tag${isActive ? ' active' : ''}${isRelated ? ' related' : ''}`;
       chip.innerHTML = `${escapeHtml(tag)} <span class="count">(${count})</span>`;
       chip.onclick = () => {
         if (activeTagFilters.has(tag)) {
@@ -3487,10 +3487,8 @@
 
   function syncMainTagModeToggleUi() {
     const cb = document.getElementById('mainTagMatchAllCheckbox');
-    const narrowCb = document.getElementById('mainTagNarrowCloudCheckbox');
     const badge = document.getElementById('mainTagMatchModeBadge');
     if (cb) cb.checked = activeTagMatchAll;
-    if (narrowCb) narrowCb.checked = activeTagNarrowCloud;
     applyTagModeBadgeUi(badge, activeTagMatchAll);
   }
 
@@ -3499,14 +3497,6 @@
     syncMainTagModeToggleUi();
     if (activeTagFilters.size > 0) {
       resetCatalogPaginationAndRender();
-    }
-  }
-
-  function setMainTagNarrowCloud(narrow) {
-    activeTagNarrowCloud = Boolean(narrow);
-    syncMainTagModeToggleUi();
-    if (activeTagFilters.size > 0) {
-      renderCatalog({ skipCondensedSync: true, skipBoxesSync: true });
     }
   }
 
@@ -5052,6 +5042,9 @@
       --sel-pill-text: #1e3a8a;
       --chip-bg: #f1f5f9;
       --chip-text: #1e293b;
+      --cloud-related-bg: #cbd5e1;
+      --cloud-related-hover: #b9c6d6;
+      --cloud-related-border: #64748b;
       --status-ok: #15803d;
       --status-warn: #b45309;
       --cap-label-text: #334155;
@@ -5082,6 +5075,9 @@
       --sel-pill-text: #bfd4ff;
       --chip-bg: #2b2f36;
       --chip-text: #d9dde5;
+      --cloud-related-bg: #1c1f24;
+      --cloud-related-hover: #24282f;
+      --cloud-related-border: #5c6675;
       --status-ok: #4ade80;
       --status-warn: #fbbf24;
       --cap-label-text: #cdd2dc;
@@ -5483,6 +5479,15 @@
       background: var(--surface-hover);
       border-color: var(--muted);
     }
+    .b-tag-chip.related {
+      background: var(--cloud-related-bg);
+      border-color: var(--cloud-related-border);
+      font-weight: 600;
+    }
+    .b-tag-chip.related:hover {
+      background: var(--cloud-related-hover);
+      border-color: var(--muted);
+    }
     .b-tag-chip.active {
       background: var(--primary);
       border-color: var(--primary);
@@ -5703,10 +5708,8 @@
   let renamingBoxId = null;
   let boxesAssignedTagFilters = new Set();
   let boxesAssignedTagMatchAll = false;
-  let boxesAssignedTagNarrowCloud = false;
   let boxesUnassignedTagFilters = new Set();
   let boxesUnassignedTagMatchAll = false;
-  let boxesUnassignedTagNarrowCloud = false;
 
   function revokeBoxesWindowObjectUrls() {
     revokePopupObjectUrls(boxesWindowObjectUrls);
@@ -5775,12 +5778,10 @@
 
   function buildBoxesTagFilterBar(popupDoc, titleText, capsPool, activeFilterSet, extraClass = '', onFilterChange = () => renderBoxesWindow(), modeOpts = {}) {
     const isMatchAll = Boolean(modeOpts.matchAll);
-    const isNarrowCloud = Boolean(modeOpts.narrowCloud);
-    const { totalTagsCount, sortedTags } = computeTagCloudEntries(
+    const { totalTagsCount, sortedTags, relatedTags } = computeTagCloudEntries(
       capsPool,
       activeFilterSet,
-      isMatchAll,
-      isNarrowCloud
+      isMatchAll
     );
 
     const bar = popupDoc.createElement('div');
@@ -5803,15 +5804,6 @@
         title: 'Odznaczone: pokaż kapsle z którymkolwiek z wybranych tagów • Zaznaczone: pokaż tylko kapsle mające wszystkie wybrane tagi jednocześnie',
         onChange: modeOpts.onToggleMatchAll,
         withModeBadge: true
-      });
-    }
-
-    if (typeof modeOpts.onToggleNarrowCloud === 'function') {
-      appendPopupTagToggle(popupDoc, controls, {
-        checked: isNarrowCloud,
-        labelText: 'Tylko powiązane tagi',
-        title: 'Gdy zaznaczone i wybrano tagi: lista pokazuje tylko tagi występujące razem z wybranymi na pasujących kapslach',
-        onChange: modeOpts.onToggleNarrowCloud
       });
     }
 
@@ -5848,7 +5840,8 @@
       sortedTags.forEach(([tag, count]) => {
         const chip = popupDoc.createElement('span');
         const isActive = activeFilterSet.has(tag);
-        chip.className = `b-tag-chip${isActive ? ' active' : ''}`;
+        const isRelated = !isActive && relatedTags.has(tag);
+        chip.className = `b-tag-chip${isActive ? ' active' : ''}${isRelated ? ' related' : ''}`;
         chip.innerHTML = `${escapeHtml(tag)} <span class="count">(${count})</span>`;
         chip.onclick = () => {
           if (activeFilterSet.has(tag)) {
@@ -6071,11 +6064,6 @@
             onToggleMatchAll: (checked) => {
               boxesAssignedTagMatchAll = checked;
               renderBoxesWindow();
-            },
-            narrowCloud: boxesAssignedTagNarrowCloud,
-            onToggleNarrowCloud: (checked) => {
-              boxesAssignedTagNarrowCloud = checked;
-              renderBoxesWindow();
             }
           }
         )
@@ -6247,11 +6235,6 @@
         matchAll: boxesUnassignedTagMatchAll,
         onToggleMatchAll: (checked) => {
           boxesUnassignedTagMatchAll = checked;
-          renderBoxesWindow();
-        },
-        narrowCloud: boxesUnassignedTagNarrowCloud,
-        onToggleNarrowCloud: (checked) => {
-          boxesUnassignedTagNarrowCloud = checked;
           renderBoxesWindow();
         }
       }
@@ -6488,7 +6471,6 @@
   let adminPreviewData = null; // { user, caps, boxes }
   let adminPreviewTagFilters = new Set();
   let adminPreviewTagMatchAll = false;
-  let adminPreviewTagNarrowCloud = false;
 
   function closeAdminPreviewWindow() {
     if (adminPreviewWindowRef && !adminPreviewWindowRef.closed) {
@@ -6500,7 +6482,6 @@
     adminPreviewData = null;
     adminPreviewTagFilters.clear();
     adminPreviewTagMatchAll = false;
-    adminPreviewTagNarrowCloud = false;
   }
 
   function setAdminPreviewStatus(message, isWarning = false) {
@@ -6618,11 +6599,6 @@
           matchAll: adminPreviewTagMatchAll,
           onToggleMatchAll: (checked) => {
             adminPreviewTagMatchAll = checked;
-            renderAdminPreviewContent();
-          },
-          narrowCloud: adminPreviewTagNarrowCloud,
-          onToggleNarrowCloud: (checked) => {
-            adminPreviewTagNarrowCloud = checked;
             renderAdminPreviewContent();
           }
         }
