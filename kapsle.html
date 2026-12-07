@@ -546,6 +546,7 @@
       display: block;
       max-width: 100%;
       height: auto;
+      touch-action: none;
       cursor: crosshair;
       user-select: none;
     }
@@ -968,6 +969,44 @@
       padding-top: 14px;
       border-top: 1px solid var(--border-medium);
     }
+
+    @media (max-width: 640px) {
+      body { padding: 10px; font-size: 16px; }
+      header { gap: 10px; margin-bottom: 14px; }
+      h1 { font-size: 1.35rem; }
+      .panel { padding: 12px; margin-bottom: 14px; }
+      .toolbar, .toolbar-row { gap: 8px; }
+      .toolbar input[type="text"],
+      .toolbar select,
+      .toolbar button,
+      .toolbar-row button,
+      .toolbar-right,
+      .toolbar-right button {
+        max-width: 100%;
+      }
+      #searchInput,
+      #bulkTagInput,
+      #bulkColorInput,
+      #sortSelect {
+        min-width: 0 !important;
+        width: 100%;
+        flex: 1 1 100% !important;
+      }
+      .toolbar > div:has(#colorFilterCombobox) {
+        width: 100%;
+      }
+      #colorFilterCombobox {
+        min-width: 0 !important;
+        width: auto;
+        flex: 1 1 0 !important;
+      }
+      .grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+      }
+      .cap-card { padding: 10px; }
+      .cap-card img { width: 92px; height: 92px; margin-bottom: 8px; }
+    }
   </style>
 </head>
 <body>
@@ -1076,6 +1115,11 @@
       <label style="display:inline-flex; align-items:center; gap:6px;">
         <input type="checkbox" id="enableOcrCheckbox" checked style="width:18px; height:18px;" />
         Odczytaj tekst OCR (wolniej)
+      </label>
+
+      <label style="display:inline-flex; align-items:center; gap:6px;" title="Przydatne np. na telefonie: kliknięcie w okrąg usuwa go zamiast przesuwania">
+        <input type="checkbox" id="canvasDeleteModeCheckbox" style="width:18px; height:18px;" />
+        🗑️ Usuń okrąg kliknięciem
       </label>
 
       <button type="button" class="secondary" id="previewTagsBtn" onclick="previewStagedCapTags()">
@@ -3230,20 +3274,30 @@
     return null;
   }
 
-  editorCanvas.addEventListener('mousedown', (e) => {
+  function deleteEditorCircleAt(index) {
+    if (index < 0 || index >= currentCircles.length) return;
+    currentCircles.splice(index, 1);
+    activeCircleIdx = -1;
+    syncCurrentCirclesToQueue();
+    invalidatePreviewState(false);
+    drawEditorCanvas();
+  }
+
+  editorCanvas.addEventListener('pointerdown', (e) => {
     const pos = getCanvasCoords(e);
     const hit = findHitCircle(pos);
+    const deleteModeEl = document.getElementById('canvasDeleteModeCheckbox');
+    const isDeleteTap = Boolean(deleteModeEl && deleteModeEl.checked);
 
-    if (e.shiftKey && hit) {
-      currentCircles.splice(hit.index, 1);
-      activeCircleIdx = -1;
-      syncCurrentCirclesToQueue();
-      invalidatePreviewState(false);
-      drawEditorCanvas();
+    if ((e.shiftKey || isDeleteTap) && hit) {
+      e.preventDefault();
+      deleteEditorCircleAt(hit.index);
       return;
     }
 
-    if (e.button !== 0) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.preventDefault();
+    try { editorCanvas.setPointerCapture(e.pointerId); } catch (_) {}
 
     if (hit) {
       activeCircleIdx = hit.index;
@@ -3269,7 +3323,7 @@
     }
   });
 
-  editorCanvas.addEventListener('mousemove', (e) => {
+  editorCanvas.addEventListener('pointermove', (e) => {
     const pos = getCanvasCoords(e);
 
     if (!dragMode) {
@@ -3300,31 +3354,32 @@
     drawEditorCanvas();
   });
 
-  window.addEventListener('mouseup', () => {
+  function finishEditorCanvasDrag() {
     if (dragMode) {
       dragMode = null;
       activeCircleIdx = -1;
       syncCurrentCirclesToQueue();
       drawEditorCanvas();
     }
-  });
+  }
+
+  window.addEventListener('pointerup', finishEditorCanvasDrag);
+  window.addEventListener('pointercancel', finishEditorCanvasDrag);
 
   editorCanvas.addEventListener('contextmenu', (e) => {
     e.preventDefault();
     const pos = getCanvasCoords(e);
     const hit = findHitCircle(pos);
     if (hit) {
-      currentCircles.splice(hit.index, 1);
-      activeCircleIdx = -1;
-      syncCurrentCirclesToQueue();
-      invalidatePreviewState(false);
-      drawEditorCanvas();
+      deleteEditorCircleAt(hit.index);
     }
   });
 
   function closeStaging() {
     dragMode = null;
     activeCircleIdx = -1;
+    const deleteModeEl = document.getElementById('canvasDeleteModeCheckbox');
+    if (deleteModeEl) deleteModeEl.checked = false;
     document.getElementById('stagingArea').style.display = 'none';
     currentCircles = [];
     invalidatePreviewState(true);
@@ -5747,6 +5802,23 @@
     .b-tag-chip .count {
       font-size: 0.74rem;
       opacity: 0.85;
+    }
+    @media (hover: none), (pointer: coarse) {
+      .c-cap-remove,
+      .c-cap-zoom {
+        display: inline-flex;
+      }
+    }
+    @media (max-width: 640px) {
+      .c-topbar { padding: 8px 10px; }
+      .c-main { padding: 10px 10px 24px; }
+      .c-input,
+      .c-tag-select {
+        min-width: 0 !important;
+        max-width: 100% !important;
+        width: 100%;
+        flex: 1 1 100% !important;
+      }
     }`;
   }
 
