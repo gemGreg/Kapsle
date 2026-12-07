@@ -4871,6 +4871,9 @@
           await opts.onToggleSelection();
         }
       };
+    } else if (typeof opts.onReadOnlyClick === 'function') {
+      tile.style.cursor = 'pointer';
+      tile.onclick = () => opts.onReadOnlyClick(cap);
     }
 
     return tile;
@@ -6821,6 +6824,16 @@
     });
   }
 
+  function selectTagsFromPreviewCap(cap) {
+    if (!cap) return;
+    const capTags = (cap.tags || [])
+      .map(t => String(t).trim().toLowerCase())
+      .filter(Boolean);
+    adminPreviewTagFilters.clear();
+    capTags.forEach(t => adminPreviewTagFilters.add(t));
+    renderAdminPreviewContent();
+  }
+
   function renderAdminPreviewContent() {
     if (!adminPreviewWindowRef || adminPreviewWindowRef.closed) return;
     const popupDoc = adminPreviewWindowRef.document;
@@ -6905,7 +6918,8 @@
           createSharedCapTile(popupDoc, adminPreviewWindowRef, noopUrls, cap, {
             readOnly: true,
             boxName,
-            showLabel: true
+            showLabel: true,
+            onReadOnlyClick: (clickedCap) => selectTagsFromPreviewCap(clickedCap)
           })
         );
       });
