@@ -6731,6 +6731,7 @@
   let adminPreviewData = null; // { user, caps, boxes }
   let adminPreviewTagFilters = new Set();
   let adminPreviewTagMatchAll = false;
+  let adminPreviewSortMode = 'updated_desc';
 
   function closeAdminPreviewWindow() {
     if (adminPreviewWindowRef && !adminPreviewWindowRef.closed) {
@@ -6742,6 +6743,7 @@
     adminPreviewData = null;
     adminPreviewTagFilters.clear();
     adminPreviewTagMatchAll = false;
+    adminPreviewSortMode = 'updated_desc';
   }
 
   function setAdminPreviewStatus(message, isWarning = false) {
@@ -6754,6 +6756,10 @@
 
   function buildAdminPreviewWindowShellHtml() {
     const themeAttr = currentThemeMode === 'dark' ? ' data-theme="dark"' : '';
+    const mainSortEl = document.getElementById('sortSelect');
+    const sortOptionsHtml = mainSortEl
+      ? mainSortEl.innerHTML
+      : '<option value="updated_desc">Sortuj: Ostatnio modyfikowane</option>';
     return `<!DOCTYPE html>
 <html lang="pl"${themeAttr}>
 <head>
@@ -6774,6 +6780,9 @@
       <label for="adminPreviewUserSelect" style="font-size:0.86rem; font-weight:700; color:var(--muted);">Użytkownik:</label>
       <select id="adminPreviewUserSelect" class="c-tag-select" style="min-width:260px; flex:0 1 360px;">
         <option value="">Ładowanie listy użytkowników...</option>
+      </select>
+      <select id="adminPreviewSortSelect" class="c-tag-select" aria-label="Sortuj kapsle" style="min-width:220px; max-width:300px;">
+        ${sortOptionsHtml}
       </select>
       <button type="button" id="adminPreviewRefreshBtn" class="c-btn c-btn-secondary" title="Odśwież listę i kapsle">🔄 Odśwież</button>
     </div>
@@ -6866,9 +6875,11 @@
       )
     );
 
-    const visibleCaps = allCaps
-      .filter(cap => capMatchesSelectedTags(cap, adminPreviewTagFilters, adminPreviewTagMatchAll))
-      .sort((a, b) => (b.id || 0) - (a.id || 0));
+    const visibleCaps = sortCapsList(
+      allCaps.filter(cap => capMatchesSelectedTags(cap, adminPreviewTagFilters, adminPreviewTagMatchAll)),
+      adminPreviewSortMode,
+      boxNameById
+    );
 
     if (summaryEl) {
       summaryEl.textContent = `${previewUser.email} • Widoczne: ${visibleCaps.length} / ${allCaps.length}`;
@@ -6954,6 +6965,14 @@
     const selectEl = popupDoc.getElementById('adminPreviewUserSelect');
     if (selectEl) {
       selectEl.onchange = () => loadAdminPreviewForEmail(selectEl.value);
+    }
+    const sortEl = popupDoc.getElementById('adminPreviewSortSelect');
+    if (sortEl) {
+      sortEl.value = adminPreviewSortMode;
+      sortEl.onchange = () => {
+        adminPreviewSortMode = sortEl.value || 'updated_desc';
+        renderAdminPreviewContent();
+      };
     }
     const refreshBtn = popupDoc.getElementById('adminPreviewRefreshBtn');
     if (refreshBtn) {
