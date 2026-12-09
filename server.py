@@ -284,6 +284,8 @@ def init_db() -> None:
                 mime_type TEXT NOT NULL,
                 size INTEGER NOT NULL,
                 file_path TEXT NOT NULL,
+                thumb_path TEXT,
+                thumb_mime TEXT,
                 status TEXT NOT NULL DEFAULT 'pending',
                 circles_json TEXT,
                 processed_circles_json TEXT NOT NULL DEFAULT '[]',
@@ -295,6 +297,14 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_queue_items_user ON queue_items(user_id, id);
             """
         )
+        queue_cols = {
+            r["name"]
+            for r in conn.execute("PRAGMA table_info(queue_items)").fetchall()
+        }
+        if "thumb_path" not in queue_cols:
+            conn.execute("ALTER TABLE queue_items ADD COLUMN thumb_path TEXT")
+        if "thumb_mime" not in queue_cols:
+            conn.execute("ALTER TABLE queue_items ADD COLUMN thumb_mime TEXT")
 
 
 def _now_ms() -> int:
@@ -464,6 +474,7 @@ def _serialize_queue_item(row: sqlite3.Row, image_url_prefix: str = "/api/media/
     circles = json.loads(row["circles_json"]) if row["circles_json"] is not None else None
     processed_circles = json.loads(row["processed_circles_json"] or "[]")
     saved_cap_ids = json.loads(row["saved_cap_ids_json"] or "[]")
+    has_thumb = "thumb_path" in row.keys() and bool(row["thumb_path"])
     return {
         "id": int(row["id"]),
         "name": row["name"] or "",
@@ -477,6 +488,7 @@ def _serialize_queue_item(row: sqlite3.Row, image_url_prefix: str = "/api/media/
         "createdAt": row["created_at"],
         "updatedAt": row["updated_at"],
         "url": f"{image_url_prefix}/{row['id']}",
+        "thumbUrl": f"{image_url_prefix}/{row['id']}/thumb" if has_thumb else None,
     }
 
 
@@ -1108,6 +1120,32 @@ def get_admin_cap_image(cap_id: int, admin: dict[str, Any] = Depends(require_adm
     return _cap_image_file_response(row)
 
 
+@app.get("/api/admin/media/queue/{item_id}/thumb")
+def get_admin_queue_thumb(item_id: int, admin: dict[str, Any] = Depends(require_admin)) -> FileResponse:
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT thumb_path, thumb_mime, file_path, mime_type FROM queue_items WHERE id = ?",
+            (item_id,),
+        ).fetchone()
+    if not row:
+        return _media_file_response(None, None, "image/webp", "Nie znaleziono miniatury.", "Plik miniatury nie istnieje.")
+    if row["thumb_path"]:
+        return _media_file_response(
+            row["thumb_path"],
+            row["thumb_mime"],
+            "image/webp",
+            "Nie znaleziono miniatury.",
+            "Plik miniatury nie istnieje.",
+        )
+    return _media_file_response(
+        row["file_path"],
+        row["mime_type"],
+        "image/jpeg",
+        "Nie znaleziono obrazu w kolejce.",
+        "Plik obrazu w kolejce nie istnieje.",
+    )
+
+
 @app.get("/api/admin/media/queue/{item_id}")
 def get_admin_queue_image(item_id: int, admin: dict[str, Any] = Depends(require_admin)) -> FileResponse:
     with get_db() as conn:
@@ -1150,6 +1188,32 @@ def get_source_image(source_id: int, user: dict[str, Any] = Depends(require_user
     )
 
 
+@app.get("/api/media/queue/{item_id}/thumb")
+def get_queue_thumb(item_id: int, user: dict[str, Any] = Depends(require_user)) -> FileResponse:
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT thumb_path, thumb_mime, file_path, mime_type FROM queue_items WHERE id = ? AND user_id = ?",
+            (item_id, user["id"]),
+        ).fetchone()
+    if not row:
+        return _media_file_response(None, None, "image/webp", "Nie znaleziono miniatury.", "Plik miniatury nie istnieje.")
+    if row["thumb_path"]:
+        return _media_file_response(
+            row["thumb_path"],
+            row["thumb_mime"],
+            "image/webp",
+            "Nie znaleziono miniatury.",
+            "Plik miniatury nie istnieje.",
+        )
+    return _media_file_response(
+        row["file_path"],
+        row["mime_type"],
+        "image/jpeg",
+        "Nie znaleziono obrazu w kolejce.",
+        "Plik obrazu w kolejce nie istnieje.",
+    )
+
+
 @app.get("/api/media/queue/{item_id}")
 def get_queue_image(item_id: int, user: dict[str, Any] = Depends(require_user)) -> FileResponse:
     with get_db() as conn:
@@ -1169,6 +1233,7 @@ def get_queue_image(item_id: int, user: dict[str, Any] = Depends(require_user)) 
 @app.post("/api/queue/items")
 async def create_queue_items(
     images: list[UploadFile] = File(...),
+    thumbnails: list[UploadFile] | None = File(default=None),
     metadata: str = Form("[]"),
     user: dict[str, Any] = Depends(require_user),
 ) -> dict[str, Any]:
@@ -1178,6 +1243,12 @@ async def create_queue_items(
         raise HTTPException(status_code=400, detail=f"Nieprawidłowy JSON metadanych kolejki: {exc}") from exc
     if not isinstance(meta_list, list):
         meta_list = []
+
+    thumb_bytes_list: list[tuple[bytes, str]] = []
+    if thumbnails:
+        for t_upload in thumbnails:
+            t_raw = await t_upload.read()
+            thumb_bytes_list.append((t_raw, t_upload.content_type or "image/webp"))
 
     uid = user["id"]
     now = _now_ms()
@@ -1191,12 +1262,25 @@ async def create_queue_items(
         display_name = str(meta.get("name") or upload.filename or f"zdjecie-{idx + 1}").strip()
         circles = _sanitize_queue_circles(meta.get("circles"))
         rel_path, detected_mime = _save_media_bytes(uid, "queue", raw, upload.content_type or "image/jpeg")
+
+        thumb_rel_path: str | None = None
+        thumb_mime: str | None = None
+        thumb_idx = meta.get("thumbIndex")
+        if thumb_idx is None and idx < len(thumb_bytes_list):
+            thumb_idx = idx
+        if isinstance(thumb_idx, int) and 0 <= thumb_idx < len(thumb_bytes_list):
+            t_raw, t_ct = thumb_bytes_list[thumb_idx]
+            if t_raw:
+                thumb_rel_path, thumb_mime = _save_media_bytes(uid, "queue_thumbs", t_raw, t_ct)
+
         staged_files.append(
             {
                 "name": display_name,
                 "mime_type": detected_mime,
                 "size": len(raw),
                 "file_path": rel_path,
+                "thumb_path": thumb_rel_path,
+                "thumb_mime": thumb_mime,
                 "circles_json": json.dumps(circles) if circles is not None else None,
             }
         )
@@ -1210,10 +1294,10 @@ async def create_queue_items(
             cur = conn.execute(
                 """
                 INSERT INTO queue_items (
-                    user_id, name, mime_type, size, file_path, status,
+                    user_id, name, mime_type, size, file_path, thumb_path, thumb_mime, status,
                     circles_json, processed_circles_json, saved_cap_ids_json,
                     source_image_id, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, 'pending', ?, '[]', '[]', NULL, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, '[]', '[]', NULL, ?, ?)
                 """,
                 (
                     uid,
@@ -1221,6 +1305,8 @@ async def create_queue_items(
                     entry["mime_type"],
                     entry["size"],
                     entry["file_path"],
+                    entry["thumb_path"],
+                    entry["thumb_mime"],
                     entry["circles_json"],
                     now,
                     now,
@@ -1230,6 +1316,41 @@ async def create_queue_items(
             created_items.append(_serialize_queue_item(row))
 
     return {"items": created_items}
+
+
+@app.post("/api/queue/items/{item_id}/thumbnail")
+async def upload_queue_item_thumbnail(
+    item_id: int,
+    thumbnail: UploadFile = File(...),
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    t_raw = await thumbnail.read()
+    if not t_raw:
+        raise HTTPException(status_code=400, detail="Pusty plik miniatury.")
+
+    uid = user["id"]
+    now = _now_ms()
+    new_thumb_path, new_thumb_mime = _save_media_bytes(
+        uid, "queue_thumbs", t_raw, thumbnail.content_type or "image/webp"
+    )
+    old_thumb_path: str | None = None
+    with _db_lock, get_db() as conn:
+        row = conn.execute(
+            "SELECT id, thumb_path FROM queue_items WHERE id = ? AND user_id = ?",
+            (item_id, uid),
+        ).fetchone()
+        if not row:
+            _delete_media_file(new_thumb_path)
+            raise HTTPException(status_code=404, detail="Nie znaleziono elementu kolejki.")
+        old_thumb_path = row["thumb_path"]
+        conn.execute(
+            "UPDATE queue_items SET thumb_path = ?, thumb_mime = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+            (new_thumb_path, new_thumb_mime, now, item_id, uid),
+        )
+        updated = conn.execute("SELECT * FROM queue_items WHERE id = ?", (item_id,)).fetchone()
+    if old_thumb_path and old_thumb_path != new_thumb_path:
+        _delete_media_file(old_thumb_path)
+    return _serialize_queue_item(updated)
 
 
 @app.put("/api/queue/items/{item_id}")
@@ -1346,7 +1467,7 @@ def delete_queue_item(item_id: int, user: dict[str, Any] = Depends(require_user)
     uid = user["id"]
     with _db_lock, get_db() as conn:
         row = conn.execute(
-            "SELECT id, file_path, saved_cap_ids_json, source_image_id FROM queue_items WHERE id = ? AND user_id = ?",
+            "SELECT id, file_path, thumb_path, saved_cap_ids_json, source_image_id FROM queue_items WHERE id = ? AND user_id = ?",
             (item_id, uid),
         ).fetchone()
         if not row:
@@ -1358,7 +1479,10 @@ def delete_queue_item(item_id: int, user: dict[str, Any] = Depends(require_user)
             )
         conn.execute("DELETE FROM queue_items WHERE id = ? AND user_id = ?", (item_id, uid))
         file_path = row["file_path"]
+        thumb_path = row["thumb_path"]
     _delete_media_file(file_path)
+    if thumb_path:
+        _delete_media_file(thumb_path)
     return {"ok": True}
 
 
@@ -1369,7 +1493,7 @@ def clear_queue_items(user: dict[str, Any] = Depends(require_user)) -> dict[str,
     kept_ids: list[int] = []
     with _db_lock, get_db() as conn:
         rows = conn.execute(
-            "SELECT id, file_path, saved_cap_ids_json, source_image_id FROM queue_items WHERE user_id = ?",
+            "SELECT id, file_path, thumb_path, saved_cap_ids_json, source_image_id FROM queue_items WHERE user_id = ?",
             (uid,),
         ).fetchall()
         delete_ids: list[int] = []
@@ -1380,6 +1504,8 @@ def clear_queue_items(user: dict[str, Any] = Depends(require_user)) -> dict[str,
                 delete_ids.append(int(r["id"]))
                 if r["file_path"]:
                     paths.append(r["file_path"])
+                if r["thumb_path"]:
+                    paths.append(r["thumb_path"])
         if delete_ids:
             placeholders = ",".join("?" for _ in delete_ids)
             conn.execute(
@@ -1388,7 +1514,7 @@ def clear_queue_items(user: dict[str, Any] = Depends(require_user)) -> dict[str,
             )
     for rel_path in paths:
         _delete_media_file(rel_path)
-    return {"deletedCount": len(paths), "keptIds": kept_ids}
+    return {"deletedCount": len(delete_ids), "keptIds": kept_ids}
 
 
 @app.post("/api/source-images")

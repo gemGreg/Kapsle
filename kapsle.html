@@ -2348,14 +2348,22 @@
         if (!Array.isArray(entries) || entries.length === 0) return [];
         const form = new FormData();
         const meta = [];
+        let thumbIdx = 0;
         entries.forEach((entry) => {
           const blob = entry.file;
           const name = entry.name || blob?.name || 'obraz.jpg';
           const ext = getImageExtensionFromBlob(blob);
           form.append('images', blob, name.includes('.') ? name : `${name}.${ext}`);
+          let assignedThumbIdx = null;
+          if (isBlobLike(entry.thumbBlob)) {
+            const thumbExt = getImageExtensionFromBlob(entry.thumbBlob);
+            form.append('thumbnails', entry.thumbBlob, `thumb.${thumbExt}`);
+            assignedThumbIdx = thumbIdx++;
+          }
           meta.push({
             name,
-            circles: Array.isArray(entry.circles) ? entry.circles : null
+            circles: Array.isArray(entry.circles) ? entry.circles : null,
+            thumbIndex: assignedThumbIdx
           });
         });
         form.append('metadata', JSON.stringify(meta));
@@ -2365,6 +2373,17 @@
         const cache = await ensureServerStateLoaded(false);
         created.forEach(item => upsertCachedRecord(cache.queueItems, cache.queueItemsById, item));
         return created;
+      },
+      async uploadThumbnail(id, thumbBlob) {
+        if (!isBlobLike(thumbBlob)) return null;
+        const form = new FormData();
+        const ext = getImageExtensionFromBlob(thumbBlob);
+        form.append('thumbnail', thumbBlob, `thumb.${ext}`);
+        const res = await serverApiFetch(`/api/queue/items/${id}/thumbnail`, { method: 'POST', body: form });
+        const updated = await res.json();
+        const cache = await ensureServerStateLoaded(false);
+        upsertCachedRecord(cache.queueItems, cache.queueItemsById, updated);
+        return updated;
       },
       async putPatch(id, patch) {
         const res = await serverApiFetch(`/api/queue/items/${id}`, {
@@ -2998,6 +3017,8 @@
   let queueAddedCapsObjectUrls = [];
   let queueCircleSaveTimer = null;
   let queueCircleSavePendingItemId = null;
+  let queueThumbBackfillGeneration = 0;
+  let queueThumbBackfillPromise = null;
 
   let selectedCapIds = new Set();
   let lastSelectedCapId = null;
@@ -3078,20 +3099,144 @@
 
   function getQueueItemDisplayUrl(item) {
     if (!item) return '';
-    if (isBlobLike(item.blob)) {
+    if (isBlobLike(item.thumbBlob)) {
       const cached = queueThumbObjectUrlMap.get(item.id);
-      if (cached && cached.blob === item.blob) {
+      if (cached && cached.blob === item.thumbBlob) {
         return cached.url;
       }
       if (cached && cached.url) URL.revokeObjectURL(cached.url);
-      const url = URL.createObjectURL(item.blob);
-      queueThumbObjectUrlMap.set(item.id, { blob: item.blob, url });
+      const url = URL.createObjectURL(item.thumbBlob);
+      queueThumbObjectUrlMap.set(item.id, { blob: item.thumbBlob, url });
       return url;
     }
-    if (item.url) {
-      return sanitizeMediaUrl(resolveAbsoluteMediaUrl(item.url));
+    if (item.thumbUrl) {
+      return sanitizeMediaUrl(resolveAbsoluteMediaUrl(item.thumbUrl));
     }
     return '';
+  }
+
+  function createQueueThumbnailBlob(source, maxDim = 320) {
+    const drawResized = (imgOrCanvas) => {
+      const srcW = imgOrCanvas.naturalWidth || imgOrCanvas.width || 0;
+      const srcH = imgOrCanvas.naturalHeight || imgOrCanvas.height || 0;
+      if (srcW <= 0 || srcH <= 0) return Promise.resolve(null);
+      const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
+      const tw = Math.max(1, Math.round(srcW * scale));
+      const th = Math.max(1, Math.round(srcH * scale));
+      const c = document.createElement('canvas');
+      c.width = tw;
+      c.height = th;
+      const ctx = c.getContext('2d');
+      ctx.drawImage(imgOrCanvas, 0, 0, tw, th);
+      return canvasToCompressedBlob(c, 0.78);
+    };
+
+    if (!source) return Promise.resolve(null);
+    if (source instanceof HTMLImageElement || source instanceof HTMLCanvasElement) {
+      return drawResized(source);
+    }
+
+    return new Promise((resolve) => {
+      const img = new Image();
+      const isBlob = isBlobLike(source);
+      const srcUrl = isBlob
+        ? URL.createObjectURL(source)
+        : sanitizeMediaUrl(resolveAbsoluteMediaUrl(String(source || '')));
+      if (!srcUrl) {
+        resolve(null);
+        return;
+      }
+      img.onload = async () => {
+        try {
+          const blob = await drawResized(img);
+          resolve(blob || null);
+        } catch (_) {
+          resolve(null);
+        } finally {
+          if (isBlob) URL.revokeObjectURL(srcUrl);
+        }
+      };
+      img.onerror = () => {
+        if (isBlob) URL.revokeObjectURL(srcUrl);
+        resolve(null);
+      };
+      img.src = srcUrl;
+    });
+  }
+
+  function updateQueueThumbCardInDom(item) {
+    if (!item) return;
+    const card = document.querySelector(`#queueThumbsList .queue-thumb-card[data-queue-id="${item.id}"]`);
+    if (!card) return;
+    const media = card.querySelector('.queue-thumb-media');
+    if (!media) return;
+    const thumbUrl = getQueueItemDisplayUrl(item);
+    if (!thumbUrl) return;
+    const placeholder = media.querySelector('.queue-thumb-placeholder');
+    if (placeholder) placeholder.remove();
+    let img = media.querySelector('img');
+    if (!img) {
+      img = document.createElement('img');
+      img.alt = item.name || '';
+      media.insertBefore(img, media.firstChild);
+    }
+    if (img.getAttribute('src') !== thumbUrl) {
+      img.src = thumbUrl;
+    }
+  }
+
+  async function persistQueueItemThumbnail(item, thumbBlob) {
+    if (!item || !isBlobLike(thumbBlob)) return;
+    const activeDb = await initDatabase();
+    if (!activeDb) return;
+    if (activeDb.isServerAdapter && activeDb.queueItems && typeof activeDb.queueItems.uploadThumbnail === 'function') {
+      const updated = await activeDb.queueItems.uploadThumbnail(item.id, thumbBlob);
+      if (updated) {
+        const idx = batchQueue.findIndex(q => q.id === item.id);
+        if (idx >= 0) {
+          batchQueue[idx] = { ...batchQueue[idx], ...updated };
+          updateQueueThumbCardInDom(batchQueue[idx]);
+        }
+      }
+    } else if (activeDb.batchQueueItems) {
+      const now = Date.now();
+      if (typeof activeDb.batchQueueItems.update === 'function') {
+        await activeDb.batchQueueItems.update(item.id, { thumbBlob, updatedAt: now });
+      } else if (typeof activeDb.batchQueueItems.get === 'function' && typeof activeDb.batchQueueItems.put === 'function') {
+        const existing = await activeDb.batchQueueItems.get(item.id);
+        if (existing) await activeDb.batchQueueItems.put({ ...existing, thumbBlob, updatedAt: now });
+      }
+      const idx = batchQueue.findIndex(q => q.id === item.id);
+      if (idx >= 0) {
+        batchQueue[idx] = { ...batchQueue[idx], thumbBlob, updatedAt: now };
+        updateQueueThumbCardInDom(batchQueue[idx]);
+      }
+    }
+  }
+
+  function scheduleQueueThumbBackfill() {
+    if (!isQueueWorkspaceOpen || queueThumbBackfillPromise) return;
+    const gen = queueThumbBackfillGeneration;
+    const attemptedIds = new Set();
+    queueThumbBackfillPromise = (async () => {
+      try {
+        while (isQueueWorkspaceOpen && gen === queueThumbBackfillGeneration) {
+          const missing = batchQueue.find(q => !isBlobLike(q.thumbBlob) && !q.thumbUrl && !attemptedIds.has(q.id));
+          if (!missing) break;
+          attemptedIds.add(missing.id);
+          const thumbBlob = await createQueueThumbnailBlob(missing.blob || missing.url, 320);
+          if (!isQueueWorkspaceOpen || gen !== queueThumbBackfillGeneration) break;
+          if (thumbBlob) {
+            await persistQueueItemThumbnail(missing, thumbBlob);
+          }
+          await new Promise(r => setTimeout(r, 35));
+        }
+      } catch (err) {
+        console.warn('Błąd generowania brakujących miniatur kolejki:', err);
+      } finally {
+        queueThumbBackfillPromise = null;
+      }
+    })();
   }
 
   async function reconcileQueueItemsWithCaps(items, activeDb) {
@@ -3265,6 +3410,7 @@
   }
 
   function closeQueueWorkspaceOnContextReset() {
+    queueThumbBackfillGeneration++;
     cancelPendingSensitivityDetection();
     clearActiveFullResImage();
     if (queueCircleSaveTimer) {
@@ -3818,7 +3964,7 @@
       return `
         <div class="queue-thumb-card ${isActive ? 'active' : ''} ${isProcessed ? 'processed' : ''}" data-queue-id="${item.id}" onclick="selectQueueItemById(${item.id})">
           <div class="queue-thumb-media">
-            ${thumbUrl ? `<img src="${escapeHtml(thumbUrl)}" alt="${escapeHtml(item.name)}" />` : ''}
+            ${thumbUrl ? `<img src="${escapeHtml(thumbUrl)}" alt="${escapeHtml(item.name)}" />` : '<div class="queue-thumb-placeholder" style="color:#94a3b8;font-size:1.3rem;" title="Generowanie miniatury...">🖼️</div>'}
             ${isProcessed ? `<span class="queue-thumb-check" title="Zdjęcie przetworzone">✓</span>` : ''}
             ${canRemove ? `<button type="button" class="queue-thumb-remove" title="Usuń zdjęcie z kolejki" onclick="event.stopPropagation(); removeQueueItemById(${item.id});">×</button>` : ''}
           </div>
@@ -3836,6 +3982,9 @@
       clearBtn.title = removableCount === 0
         ? 'Nie można wyczyścić — wszystkie zdjęcia w kolejce mają już wycięte kapsle'
         : `Usuń zdjęcia bez wyciętych kapsli (${removableCount})`;
+    }
+    if (batchQueue.some(q => !isBlobLike(q.thumbBlob) && !q.thumbUrl)) {
+      scheduleQueueThumbBackfill();
     }
   }
 
@@ -4006,6 +4155,11 @@
     await renderQueueSidebar();
 
     await loadBitmapToCleanCanvas(item.blob || item.url);
+    if (!isBlobLike(item.thumbBlob) && !item.thumbUrl && activeFullResImg) {
+      createQueueThumbnailBlob(activeFullResImg, 320).then((tb) => {
+        if (tb) persistQueueItemThumbnail(item, tb).catch(() => {});
+      });
+    }
 
     const scaleFactor = getCircleScaleFactor();
     if (item.circles === null && item.status !== 'processed' && cvReady) {
@@ -4182,11 +4336,15 @@
         const { file, name } = entriesToAdd[i];
         progressEl.textContent = `⏳ Przygotowywanie zdjęcia: ${i + 1} / ${entriesToAdd.length} (${name})...`;
         let circles = null;
+        let thumbBlob = null;
         if (cvReady) {
           await loadBitmapToCleanCanvas(file);
           circles = detectCirclesFromCanvas(cleanCanvas, sensitivity);
+          thumbBlob = await createQueueThumbnailBlob(activeFullResImg || file, 320);
+        } else {
+          thumbBlob = await createQueueThumbnailBlob(file, 320);
         }
-        prepared.push({ file, name, circles });
+        prepared.push({ file, name, circles, thumbBlob });
         await new Promise(resolve => setTimeout(resolve, 0));
       }
 
@@ -4201,6 +4359,7 @@
           mimeType: p.file?.type || 'image/jpeg',
           size: p.file?.size || 0,
           blob: p.file,
+          thumbBlob: p.thumbBlob || null,
           status: 'pending',
           circles: p.circles ? cloneCirclesArray(p.circles) : null,
           processedCircles: [],
@@ -8398,8 +8557,20 @@
   let adminPreviewSortMode = 'updated_desc';
   let adminPreviewSelectedQueueItemId = null;
   let adminPreviewQueueRenderToken = 0;
+  let adminPreviewQueueThumbUrlMap = new Map();
+  let adminPreviewThumbBackfillGen = 0;
+  let adminPreviewThumbBackfillPromise = null;
+
+  function revokeAdminPreviewQueueThumbs() {
+    adminPreviewThumbBackfillGen++;
+    for (const url of adminPreviewQueueThumbUrlMap.values()) {
+      if (url) URL.revokeObjectURL(url);
+    }
+    adminPreviewQueueThumbUrlMap.clear();
+  }
 
   function closeAdminPreviewWindow() {
+    revokeAdminPreviewQueueThumbs();
     if (adminPreviewWindowRef && !adminPreviewWindowRef.closed) {
       try { adminPreviewWindowRef.close(); } catch (_) {}
     }
@@ -8762,10 +8933,14 @@
       container.appendChild(qSection);
 
       const qSidebar = popupDoc.getElementById('adminPreviewQueueSidebar');
+      let hasMissingAdminThumbs = false;
       allQueueItems.forEach(item => {
         const isActive = item.id === selectedQ.id;
         const isProcessed = item.status === 'processed';
-        const thumbUrl = sanitizeMediaUrl(resolveAbsoluteMediaUrl(item.url || ''));
+        const directThumb = item.thumbUrl ? sanitizeMediaUrl(resolveAbsoluteMediaUrl(item.thumbUrl)) : '';
+        const cachedThumb = adminPreviewQueueThumbUrlMap.get(item.id) || '';
+        const thumbUrl = directThumb || cachedThumb;
+        if (!thumbUrl) hasMissingAdminThumbs = true;
         const qPend = Array.isArray(item.circles) ? item.circles.length : 0;
         const qProc = Array.isArray(item.processedCircles) ? item.processedCircles.length : 0;
 
@@ -8774,7 +8949,7 @@
         card.dataset.adminQueueId = String(item.id);
         card.innerHTML = `
           <div class="admin-queue-thumb-media">
-            ${thumbUrl ? `<img src="${escapeHtml(thumbUrl)}" alt="${escapeHtml(item.name)}" />` : ''}
+            ${thumbUrl ? `<img src="${escapeHtml(thumbUrl)}" alt="${escapeHtml(item.name)}" />` : '<div class="admin-queue-thumb-placeholder" style="display:flex;align-items:center;justify-content:center;width:100%;height:100%;color:#94a3b8;font-size:1.2rem;">🖼️</div>'}
             ${isProcessed ? `<span class="admin-queue-thumb-check" title="Przetworzono">✓</span>` : ''}
           </div>
           <div class="admin-queue-thumb-name" title="${escapeHtml(item.name)}">${escapeHtml(item.name || `Obraz #${item.id}`)}</div>
@@ -8790,11 +8965,54 @@
         if (qSidebar) qSidebar.appendChild(card);
       });
 
+      if (hasMissingAdminThumbs) {
+        scheduleAdminPreviewQueueThumbBackfill(allQueueItems);
+      }
+
       const qCanvas = popupDoc.getElementById('adminPreviewQueueCanvas');
       if (qCanvas) {
         drawAdminPreviewQueueCanvas(qCanvas, selectedQ);
       }
     }
+  }
+
+  function scheduleAdminPreviewQueueThumbBackfill(queueItems) {
+    if (!adminPreviewWindowRef || adminPreviewWindowRef.closed) return;
+    const gen = adminPreviewThumbBackfillGen;
+    if (adminPreviewThumbBackfillPromise === gen) return;
+    adminPreviewThumbBackfillPromise = gen;
+    (async () => {
+      try {
+        for (const item of (queueItems || [])) {
+          if (gen !== adminPreviewThumbBackfillGen || !adminPreviewWindowRef || adminPreviewWindowRef.closed) break;
+          if (item.thumbUrl || adminPreviewQueueThumbUrlMap.has(item.id) || !item.url) continue;
+          const thumbBlob = await createQueueThumbnailBlob(item.url, 320);
+          if (gen !== adminPreviewThumbBackfillGen || !adminPreviewWindowRef || adminPreviewWindowRef.closed) break;
+          if (thumbBlob) {
+            const objUrl = URL.createObjectURL(thumbBlob);
+            adminPreviewQueueThumbUrlMap.set(item.id, objUrl);
+            const card = adminPreviewWindowRef.document.querySelector(
+              `#adminPreviewQueueSidebar .admin-queue-thumb-card[data-admin-queue-id="${item.id}"] .admin-queue-thumb-media`
+            );
+            if (card) {
+              const ph = card.querySelector('.admin-queue-thumb-placeholder');
+              if (ph) ph.remove();
+              const imgEl = adminPreviewWindowRef.document.createElement('img');
+              imgEl.src = objUrl;
+              imgEl.alt = item.name || '';
+              card.insertBefore(imgEl, card.firstChild);
+            }
+          }
+          await new Promise(r => setTimeout(r, 35));
+        }
+      } catch (err) {
+        console.warn('Błąd ładowania miniatur kolejki w podglądzie:', err);
+      } finally {
+        if (adminPreviewThumbBackfillPromise === gen) {
+          adminPreviewThumbBackfillPromise = null;
+        }
+      }
+    })();
   }
 
   function drawAdminPreviewQueueCanvas(canvasEl, queueItem) {
@@ -8822,6 +9040,7 @@
   }
 
   async function loadAdminPreviewForEmail(email) {
+    revokeAdminPreviewQueueThumbs();
     const cleanEmail = String(email || '').trim().toLowerCase();
     adminPreviewSelectedEmail = cleanEmail;
     adminPreviewTagFilters.clear();
