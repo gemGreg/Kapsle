@@ -9061,6 +9061,21 @@
           const thumbBlob = await createQueueThumbnailBlob(item.url, 320);
           if (gen !== adminPreviewThumbBackfillGen || !adminPreviewWindowRef || adminPreviewWindowRef.closed) break;
           if (thumbBlob) {
+            try {
+              const form = new FormData();
+              const ext = getImageExtensionFromBlob(thumbBlob);
+              form.append('thumbnail', thumbBlob, `thumb.${ext}`);
+              const res = await serverApiFetch(`/api/admin/queue/items/${item.id}/thumbnail`, {
+                method: 'POST',
+                body: form
+              });
+              const updated = await res.json();
+              if (updated && updated.thumbUrl) {
+                item.thumbUrl = updated.thumbUrl;
+              }
+            } catch (_) {}
+
+            if (gen !== adminPreviewThumbBackfillGen || !adminPreviewWindowRef || adminPreviewWindowRef.closed) break;
             const objUrl = URL.createObjectURL(thumbBlob);
             adminPreviewQueueThumbUrlMap.set(item.id, objUrl);
             const card = adminPreviewWindowRef.document.querySelector(

@@ -1318,6 +1318,46 @@ async def create_queue_items(
     return {"items": created_items}
 
 
+def _save_queue_item_thumbnail(
+    item_id: int,
+    t_raw: bytes,
+    content_type: str,
+    required_owner_id: int | None = None,
+    image_url_prefix: str = "/api/media/queue",
+) -> dict[str, Any]:
+    if not t_raw:
+        raise HTTPException(status_code=400, detail="Pusty plik miniatury.")
+
+    with _db_lock, get_db() as conn:
+        if required_owner_id is not None:
+            row = conn.execute(
+                "SELECT id, user_id, thumb_path FROM queue_items WHERE id = ? AND user_id = ?",
+                (item_id, required_owner_id),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT id, user_id, thumb_path FROM queue_items WHERE id = ?",
+                (item_id,),
+            ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Nie znaleziono elementu kolejki.")
+
+        owner_uid = int(row["user_id"])
+        old_thumb_path = row["thumb_path"]
+        new_thumb_path, new_thumb_mime = _save_media_bytes(
+            owner_uid, "queue_thumbs", t_raw, content_type or "image/webp"
+        )
+        now = _now_ms()
+        conn.execute(
+            "UPDATE queue_items SET thumb_path = ?, thumb_mime = ?, updated_at = ? WHERE id = ?",
+            (new_thumb_path, new_thumb_mime, now, item_id),
+        )
+        updated = conn.execute("SELECT * FROM queue_items WHERE id = ?", (item_id,)).fetchone()
+    if old_thumb_path and old_thumb_path != new_thumb_path:
+        _delete_media_file(old_thumb_path)
+    return _serialize_queue_item(updated, image_url_prefix=image_url_prefix)
+
+
 @app.post("/api/queue/items/{item_id}/thumbnail")
 async def upload_queue_item_thumbnail(
     item_id: int,
@@ -1325,32 +1365,29 @@ async def upload_queue_item_thumbnail(
     user: dict[str, Any] = Depends(require_user),
 ) -> dict[str, Any]:
     t_raw = await thumbnail.read()
-    if not t_raw:
-        raise HTTPException(status_code=400, detail="Pusty plik miniatury.")
-
-    uid = user["id"]
-    now = _now_ms()
-    new_thumb_path, new_thumb_mime = _save_media_bytes(
-        uid, "queue_thumbs", t_raw, thumbnail.content_type or "image/webp"
+    return _save_queue_item_thumbnail(
+        item_id,
+        t_raw,
+        thumbnail.content_type or "image/webp",
+        required_owner_id=user["id"],
+        image_url_prefix="/api/media/queue",
     )
-    old_thumb_path: str | None = None
-    with _db_lock, get_db() as conn:
-        row = conn.execute(
-            "SELECT id, thumb_path FROM queue_items WHERE id = ? AND user_id = ?",
-            (item_id, uid),
-        ).fetchone()
-        if not row:
-            _delete_media_file(new_thumb_path)
-            raise HTTPException(status_code=404, detail="Nie znaleziono elementu kolejki.")
-        old_thumb_path = row["thumb_path"]
-        conn.execute(
-            "UPDATE queue_items SET thumb_path = ?, thumb_mime = ?, updated_at = ? WHERE id = ? AND user_id = ?",
-            (new_thumb_path, new_thumb_mime, now, item_id, uid),
-        )
-        updated = conn.execute("SELECT * FROM queue_items WHERE id = ?", (item_id,)).fetchone()
-    if old_thumb_path and old_thumb_path != new_thumb_path:
-        _delete_media_file(old_thumb_path)
-    return _serialize_queue_item(updated)
+
+
+@app.post("/api/admin/queue/items/{item_id}/thumbnail")
+async def admin_upload_queue_item_thumbnail(
+    item_id: int,
+    thumbnail: UploadFile = File(...),
+    admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    t_raw = await thumbnail.read()
+    return _save_queue_item_thumbnail(
+        item_id,
+        t_raw,
+        thumbnail.content_type or "image/webp",
+        required_owner_id=None,
+        image_url_prefix="/api/admin/media/queue",
+    )
 
 
 @app.put("/api/queue/items/{item_id}")
