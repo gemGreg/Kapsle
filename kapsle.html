@@ -1757,6 +1757,23 @@
   </div>
 </div>
 
+<!-- Okno wyboru dla zduplikowanych nazw plików w kolejce -->
+<div id="queueDuplicateModal" class="modal-backdrop" style="z-index: 1080;" onclick="handleQueueDuplicateBackdropClick(event)">
+  <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="queueDuplicateTitle">
+    <div class="modal-header">
+      <h2 id="queueDuplicateTitle">⚠️ Wykryto pliki o tej samej nazwie</h2>
+      <button type="button" class="secondary" onclick="resolveQueueDuplicatePrompt('cancel')" style="padding: 6px 12px;">✕</button>
+    </div>
+    <p id="queueDuplicateSummary" style="margin: 0 0 12px; font-size: 0.96rem;"></p>
+    <div id="queueDuplicateList" style="max-height: 240px; overflow-y: auto; border: 1px solid var(--border-medium); border-radius: 8px; padding: 10px 12px; background: var(--surface-alt); font-size: 0.9rem; display: flex; flex-direction: column; gap: 6px;"></div>
+    <div class="modal-footer" style="flex-wrap: wrap;">
+      <button type="button" class="secondary" onclick="resolveQueueDuplicatePrompt('cancel')">Anuluj</button>
+      <button type="button" class="secondary" id="queueDupSkipBtn" onclick="resolveQueueDuplicatePrompt('skip')">⏭️ Pomiń duplikaty</button>
+      <button type="button" class="primary" id="queueDupRenameBtn" onclick="resolveQueueDuplicatePrompt('rename')">✏️ Zmień nazwy i dodaj</button>
+    </div>
+  </div>
+</div>
+
 <!-- Ukryte płótno do czystego wycinania w pełnej rozdzielczości -->
 <canvas id="cleanCanvas" style="display:none;"></canvas>
 
@@ -2380,10 +2397,15 @@
         cache.queueItemsById.delete(id);
       },
       async clear() {
-        await serverApiFetch('/api/queue/items', { method: 'DELETE' });
+        const res = await serverApiFetch('/api/queue/items', { method: 'DELETE' });
+        const data = await res.json().catch(() => ({}));
+        const keptSet = new Set(Array.isArray(data.keptIds) ? data.keptIds : []);
         const cache = await ensureServerStateLoaded(false);
-        cache.queueItems = [];
-        cache.queueItemsById.clear();
+        cache.queueItems = cache.queueItems.filter(q => keptSet.has(q.id));
+        for (const key of cache.queueItemsById.keys()) {
+          if (!keptSet.has(key)) cache.queueItemsById.delete(key);
+        }
+        return data;
       }
     },
     async transaction(...args) {
@@ -3747,6 +3769,14 @@
     }
   }
 
+  function getLinkedCapsCountForQueueItem(item, allCaps) {
+    if (!item || !Array.isArray(allCaps)) return 0;
+    const savedIdSet = new Set(Array.isArray(item.savedCapIds) ? item.savedCapIds : []);
+    return allCaps.filter(c =>
+      savedIdSet.has(c.id) || (item.sourceImageId != null && c.sourceImageId === item.sourceImageId)
+    ).length;
+  }
+
   async function renderQueueSidebar() {
     const listEl = document.getElementById('queueThumbsList');
     const countEl = document.getElementById('queueTotalCount');
@@ -3754,29 +3784,31 @@
     if (!listEl || !countEl) return;
 
     countEl.textContent = String(batchQueue.length);
-    if (clearBtn) clearBtn.disabled = batchQueue.length === 0;
 
     const keepIds = new Set(batchQueue.map(q => q.id));
     revokeQueueThumbObjectUrls(keepIds);
 
     if (batchQueue.length === 0) {
+      if (clearBtn) {
+        clearBtn.disabled = true;
+        clearBtn.title = 'Brak zdjęć do usunięcia';
+      }
       listEl.innerHTML = `<div style="font-size:0.84rem; color:var(--muted); padding:8px 4px; text-align:center;">Kolejka jest pusta</div>`;
       return;
     }
 
     const activeDb = await initDatabase();
     const allCaps = activeDb ? await activeDb.caps.toArray() : [];
-    const validCapIdSet = new Set(allCaps.map(c => c.id));
+    let removableCount = 0;
 
     listEl.innerHTML = batchQueue.map(item => {
       const isActive = item.id === activeQueueItemId;
       const isProcessed = item.status === 'processed';
       const thumbUrl = getQueueItemDisplayUrl(item);
       const pendingCirclesCount = Array.isArray(item.circles) ? item.circles.length : 0;
-      const linkedCapsCount = allCaps.filter(c =>
-        (item.savedCapIds && item.savedCapIds.includes(c.id)) ||
-        (item.sourceImageId != null && c.sourceImageId === item.sourceImageId)
-      ).length || (item.savedCapIds || []).filter(id => validCapIdSet.has(id)).length;
+      const linkedCapsCount = getLinkedCapsCountForQueueItem(item, allCaps);
+      const canRemove = linkedCapsCount === 0;
+      if (canRemove) removableCount++;
 
       const metaLeft = isProcessed
         ? (pendingCirclesCount > 0 ? `+${pendingCirclesCount} nowych` : '✓ Przetworzono')
@@ -3788,7 +3820,7 @@
           <div class="queue-thumb-media">
             ${thumbUrl ? `<img src="${escapeHtml(thumbUrl)}" alt="${escapeHtml(item.name)}" />` : ''}
             ${isProcessed ? `<span class="queue-thumb-check" title="Zdjęcie przetworzone">✓</span>` : ''}
-            <button type="button" class="queue-thumb-remove" title="Usuń z kolejki (zapisane kapsle pozostaną w katalogu)" onclick="event.stopPropagation(); removeQueueItemById(${item.id});">×</button>
+            ${canRemove ? `<button type="button" class="queue-thumb-remove" title="Usuń zdjęcie z kolejki" onclick="event.stopPropagation(); removeQueueItemById(${item.id});">×</button>` : ''}
           </div>
           <div class="queue-thumb-name" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</div>
           <div class="queue-thumb-meta">
@@ -3798,6 +3830,13 @@
         </div>
       `;
     }).join('');
+
+    if (clearBtn) {
+      clearBtn.disabled = removableCount === 0;
+      clearBtn.title = removableCount === 0
+        ? 'Nie można wyczyścić — wszystkie zdjęcia w kolejce mają już wycięte kapsle'
+        : `Usuń zdjęcia bez wyciętych kapsli (${removableCount})`;
+    }
   }
 
   async function renderQueueProcessedCapsPanel() {
@@ -4011,6 +4050,100 @@
     await refreshQueueSummaryBadge();
   }
 
+  let queueDuplicatePromptResolver = null;
+
+  function buildUniqueQueueFileName(originalName, usedLowerNamesSet) {
+    const raw = String(originalName || 'obraz.jpg').trim() || 'obraz.jpg';
+    const dotIdx = raw.lastIndexOf('.');
+    const hasExt = dotIdx > 0 && dotIdx < raw.length - 1;
+    const stem = hasExt ? raw.slice(0, dotIdx) : raw;
+    const ext = hasExt ? raw.slice(dotIdx) : '';
+
+    let counter = 2;
+    let candidate = `${stem} (${counter})${ext}`;
+    while (usedLowerNamesSet.has(candidate.toLowerCase())) {
+      counter++;
+      candidate = `${stem} (${counter})${ext}`;
+    }
+    usedLowerNamesSet.add(candidate.toLowerCase());
+    return candidate;
+  }
+
+  function resolveQueueDuplicatePrompt(choice) {
+    const modal = document.getElementById('queueDuplicateModal');
+    if (modal) modal.classList.remove('open');
+    if (typeof queueDuplicatePromptResolver === 'function') {
+      const resolve = queueDuplicatePromptResolver;
+      queueDuplicatePromptResolver = null;
+      resolve(choice || 'cancel');
+    }
+  }
+
+  function handleQueueDuplicateBackdropClick(e) {
+    if (e.target.id === 'queueDuplicateModal') {
+      resolveQueueDuplicatePrompt('cancel');
+    }
+  }
+
+  async function resolveQueueDuplicateEntries(entries, existingItems) {
+    const usedLowerForSkip = new Set(
+      (existingItems || []).map(q => String(q.name || '').trim().toLowerCase()).filter(Boolean)
+    );
+    const usedLowerForRename = new Set(usedLowerForSkip);
+
+    const nonDuplicates = [];
+    const conflicts = [];
+    const renamedAll = entries.map((entry, idx) => {
+      const cleanName = String(entry.name || entry.file?.name || `obraz-${idx + 1}.jpg`).trim() || `obraz-${idx + 1}.jpg`;
+      const lower = cleanName.toLowerCase();
+      if (!usedLowerForSkip.has(lower)) {
+        usedLowerForSkip.add(lower);
+        usedLowerForRename.add(lower);
+        const cleanEntry = { ...entry, name: cleanName };
+        nonDuplicates.push(cleanEntry);
+        return cleanEntry;
+      }
+      const nextName = buildUniqueQueueFileName(cleanName, usedLowerForRename);
+      conflicts.push({ originalName: cleanName, nextName });
+      return { ...entry, name: nextName };
+    });
+
+    if (conflicts.length === 0) {
+      return renamedAll;
+    }
+
+    const summaryEl = document.getElementById('queueDuplicateSummary');
+    const listEl = document.getElementById('queueDuplicateList');
+    const skipBtn = document.getElementById('queueDupSkipBtn');
+    const modal = document.getElementById('queueDuplicateModal');
+
+    if (summaryEl) {
+      summaryEl.textContent = nonDuplicates.length > 0
+        ? `W kolejce znajdują się już pliki o nazwie pokrywającej się z ${conflicts.length} wybranymi zdjęciami (${nonDuplicates.length} nowych nie ma konfliktu). Co zrobić?`
+        : `Wszystkie wybrane zdjęcia (${conflicts.length}) mają już takie same nazwy w kolejce. Co zrobić?`;
+    }
+    if (listEl) {
+      listEl.innerHTML = conflicts.map(c => `
+        <div style="display:flex; justify-content:space-between; gap:10px; flex-wrap:wrap; border-bottom:1px solid var(--border-subtle); padding-bottom:4px;">
+          <span><strong>${escapeHtml(c.originalName)}</strong></span>
+          <span style="color:var(--muted);">→ ${escapeHtml(c.nextName)}</span>
+        </div>
+      `).join('');
+    }
+    if (skipBtn) {
+      skipBtn.textContent = nonDuplicates.length > 0 ? `⏭️ Pomiń duplikaty (${nonDuplicates.length} nowych)` : '⏭️ Pomiń wszystko';
+    }
+
+    const choice = await new Promise((resolve) => {
+      queueDuplicatePromptResolver = resolve;
+      if (modal) modal.classList.add('open');
+    });
+
+    if (choice === 'skip') return nonDuplicates;
+    if (choice === 'rename') return renamedAll;
+    return null;
+  }
+
   async function addEntriesToPersistentQueue(entries) {
     const activeDb = await initDatabase();
     if (!activeDb || !entries || entries.length === 0) return;
@@ -4020,16 +4153,34 @@
     const sensitivity = getSensitivityValue();
 
     await flushPendingQueueCirclesSave();
+    const existingQueue = await loadQueueItemsFromStore();
+    const entriesToAdd = await resolveQueueDuplicateEntries(entries, existingQueue);
+    if (entriesToAdd === null) {
+      return;
+    }
+
     isQueueWorkspaceOpen = true;
     document.getElementById('stagingArea').style.display = 'block';
+
+    if (entriesToAdd.length === 0) {
+      batchQueue = existingQueue;
+      if (batchQueue.length > 0 && activeQueueItemId == null) {
+        await selectQueueItemById(batchQueue[0].id);
+      } else {
+        await renderQueueSidebar();
+        updateBatchQueueUi();
+      }
+      progressEl.textContent = '⏭️ Pominięto duplikaty — brak nowych zdjęć do dodania.';
+      return;
+    }
 
     if (batchBtn) batchBtn.disabled = true;
 
     try {
       const prepared = [];
-      for (let i = 0; i < entries.length; i++) {
-        const { file, name } = entries[i];
-        progressEl.textContent = `⏳ Przygotowywanie zdjęcia: ${i + 1} / ${entries.length} (${name})...`;
+      for (let i = 0; i < entriesToAdd.length; i++) {
+        const { file, name } = entriesToAdd[i];
+        progressEl.textContent = `⏳ Przygotowywanie zdjęcia: ${i + 1} / ${entriesToAdd.length} (${name})...`;
         let circles = null;
         if (cvReady) {
           await loadBitmapToCleanCanvas(file);
@@ -4086,6 +4237,15 @@
   async function removeQueueItemById(itemId) {
     const activeDb = await initDatabase();
     if (!activeDb) return;
+
+    const allCaps = await activeDb.caps.toArray();
+    const targetItem = batchQueue.find(q => q.id === itemId);
+    if (targetItem && getLinkedCapsCountForQueueItem(targetItem, allCaps) > 0) {
+      alert("Nie można usunąć tego zdjęcia z kolejki, ponieważ ma już wycięte kapsle. Najpierw usuń powiązane kapsle.");
+      await renderQueueSidebar();
+      return;
+    }
+
     if (queueCircleSaveTimer && queueCircleSavePendingItemId === itemId) {
       clearTimeout(queueCircleSaveTimer);
       queueCircleSaveTimer = null;
@@ -4124,27 +4284,55 @@
 
   async function clearAllQueueItemsConfirm() {
     if (batchQueue.length === 0) return;
-    if (!confirm(`Usunąć wszystkie (${batchQueue.length}) zdjęcia z kolejki? Zapisane już kapsle pozostaną w katalogu.`)) {
-      return;
-    }
     const activeDb = await initDatabase();
     if (!activeDb) return;
+
+    const allCaps = await activeDb.caps.toArray();
+    const removableItems = batchQueue.filter(item => getLinkedCapsCountForQueueItem(item, allCaps) === 0);
+    const protectedCount = batchQueue.length - removableItems.length;
+
+    if (removableItems.length === 0) {
+      alert("Nie można wyczyścić kolejki — wszystkie zdjęcia mają już wycięte kapsle.");
+      await renderQueueSidebar();
+      return;
+    }
+
+    const confirmMsg = protectedCount > 0
+      ? `Usunąć ${removableItems.length} zdjęć bez wyciętych kapsli? Zdjęcia z wyciętymi kapslami (${protectedCount}) pozostaną w kolejce.`
+      : `Usunąć wszystkie (${removableItems.length}) zdjęcia z kolejki?`;
+
+    if (!confirm(confirmMsg)) {
+      return;
+    }
+
     if (queueCircleSaveTimer) {
       clearTimeout(queueCircleSaveTimer);
       queueCircleSaveTimer = null;
     }
     queueCircleSavePendingItemId = null;
+
     if (activeDb.isServerAdapter && activeDb.queueItems) {
       await activeDb.queueItems.clear();
     } else if (activeDb.batchQueueItems) {
-      await activeDb.batchQueueItems.clear();
+      for (const rem of removableItems) {
+        await activeDb.batchQueueItems.delete(rem.id);
+      }
     }
-    batchQueue = [];
-    activeQueueItemId = null;
-    batchQueueIndex = -1;
-    await selectQueueItemById(null);
+
+    batchQueue = await loadQueueItemsFromStore();
+    if (batchQueue.length === 0) {
+      activeQueueItemId = null;
+      batchQueueIndex = -1;
+      await selectQueueItemById(null);
+    } else {
+      const activeStillExists = activeQueueItemId != null && batchQueue.some(q => q.id === activeQueueItemId);
+      const nextTarget = activeStillExists ? batchQueue.find(q => q.id === activeQueueItemId) : batchQueue[0];
+      await selectQueueItemById(nextTarget.id);
+    }
     await refreshQueueSummaryBadge();
-    document.getElementById('batchProgressLabel').textContent = '🗑️ Wyczyszczono listę kolejki.';
+    document.getElementById('batchProgressLabel').textContent = protectedCount > 0
+      ? `🗑️ Usunięto ${removableItems.length} zdjęć bez kapsli (zachowano ${protectedCount} z wyciętymi kapslami).`
+      : '🗑️ Wyczyszczono listę kolejki.';
   }
 
   async function skipCurrentBatchSheet() {
@@ -5879,8 +6067,11 @@
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      const dupModal = document.getElementById('queueDuplicateModal');
       const fullModal = document.getElementById('fullSizeCapModal');
-      if (fullModal && fullModal.classList.contains('open')) {
+      if (dupModal && dupModal.classList.contains('open')) {
+        resolveQueueDuplicatePrompt('cancel');
+      } else if (fullModal && fullModal.classList.contains('open')) {
         closeFullSizeCapModal();
       } else if (document.getElementById('backupImagesModal').classList.contains('open')) {
         closeBackupImagesModal();

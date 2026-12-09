@@ -1295,16 +1295,45 @@ def ensure_queue_item_source_image(item_id: int, user: dict[str, Any] = Depends(
     return {"sourceImage": _serialize_source_image(src_row)}
 
 
+def _queue_item_has_linked_caps(conn: sqlite3.Connection, uid: str, row: sqlite3.Row) -> bool:
+    try:
+        saved_ids = [int(x) for x in json.loads(row["saved_cap_ids_json"] or "[]")]
+    except Exception:
+        saved_ids = []
+    if saved_ids:
+        placeholders = ",".join("?" for _ in saved_ids)
+        found = conn.execute(
+            f"SELECT 1 FROM caps WHERE user_id = ? AND id IN ({placeholders}) LIMIT 1",
+            (uid, *saved_ids),
+        ).fetchone()
+        if found:
+            return True
+    src_id = row["source_image_id"]
+    if src_id is not None:
+        found_src = conn.execute(
+            "SELECT 1 FROM caps WHERE user_id = ? AND source_image_id = ? LIMIT 1",
+            (uid, int(src_id)),
+        ).fetchone()
+        if found_src:
+            return True
+    return False
+
+
 @app.delete("/api/queue/items/{item_id}")
 def delete_queue_item(item_id: int, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
     uid = user["id"]
     with _db_lock, get_db() as conn:
         row = conn.execute(
-            "SELECT file_path FROM queue_items WHERE id = ? AND user_id = ?",
+            "SELECT id, file_path, saved_cap_ids_json, source_image_id FROM queue_items WHERE id = ? AND user_id = ?",
             (item_id, uid),
         ).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Nie znaleziono elementu kolejki.")
+        if _queue_item_has_linked_caps(conn, uid, row):
+            raise HTTPException(
+                status_code=409,
+                detail="Nie można usunąć zdjęcia z kolejki, ponieważ ma już wycięte kapsle.",
+            )
         conn.execute("DELETE FROM queue_items WHERE id = ? AND user_id = ?", (item_id, uid))
         file_path = row["file_path"]
     _delete_media_file(file_path)
@@ -1314,16 +1343,30 @@ def delete_queue_item(item_id: int, user: dict[str, Any] = Depends(require_user)
 @app.delete("/api/queue/items")
 def clear_queue_items(user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
     uid = user["id"]
+    paths: list[str] = []
+    kept_ids: list[int] = []
     with _db_lock, get_db() as conn:
         rows = conn.execute(
-            "SELECT file_path FROM queue_items WHERE user_id = ?",
+            "SELECT id, file_path, saved_cap_ids_json, source_image_id FROM queue_items WHERE user_id = ?",
             (uid,),
         ).fetchall()
-        conn.execute("DELETE FROM queue_items WHERE user_id = ?", (uid,))
-        paths = [r["file_path"] for r in rows if r["file_path"]]
+        delete_ids: list[int] = []
+        for r in rows:
+            if _queue_item_has_linked_caps(conn, uid, r):
+                kept_ids.append(int(r["id"]))
+            else:
+                delete_ids.append(int(r["id"]))
+                if r["file_path"]:
+                    paths.append(r["file_path"])
+        if delete_ids:
+            placeholders = ",".join("?" for _ in delete_ids)
+            conn.execute(
+                f"DELETE FROM queue_items WHERE user_id = ? AND id IN ({placeholders})",
+                (uid, *delete_ids),
+            )
     for rel_path in paths:
         _delete_media_file(rel_path)
-    return {"deletedCount": len(paths)}
+    return {"deletedCount": len(paths), "keptIds": kept_ids}
 
 
 @app.post("/api/source-images")
