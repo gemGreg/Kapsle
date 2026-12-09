@@ -792,14 +792,18 @@ def _sanitize_queue_circles(raw: Any) -> list[dict[str, float]] | None:
             continue
         if not all(math.isfinite(v) for v in (x, y, r, base_r)) or r <= 0:
             continue
-        cleaned.append(
-            {
-                "x": round(x, 2),
-                "y": round(y, 2),
-                "r": round(max(4.0, r), 2),
-                "baseR": round(max(4.0, base_r), 2),
-            }
-        )
+        entry: dict[str, Any] = {
+            "x": round(x, 2),
+            "y": round(y, 2),
+            "r": round(max(4.0, r), 2),
+            "baseR": round(max(4.0, base_r), 2),
+        }
+        if item.get("capId") is not None:
+            try:
+                entry["capId"] = int(item["capId"])
+            except (TypeError, ValueError):
+                pass
+        cleaned.append(entry)
     return cleaned
 
 

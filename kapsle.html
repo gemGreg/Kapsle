@@ -1075,6 +1075,78 @@
       border-radius: 50%;
       box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
       border: 4px solid var(--border-medium);
+      cursor: zoom-in;
+      transition: transform 0.15s ease, border-color 0.15s ease;
+    }
+    .modal-preview-wrap img:hover {
+      transform: scale(1.03);
+      border-color: var(--primary);
+    }
+    .modal-preview-zoom-hint {
+      margin-top: 6px;
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+    #fullSizeCapModal {
+      z-index: 1100;
+    }
+    .fullsize-modal-dialog {
+      background: var(--surface);
+      border-radius: 14px;
+      width: 92vw;
+      height: 90vh;
+      max-width: 96vw;
+      max-height: 94vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      padding: 16px 20px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+      border: 1px solid var(--border-subtle);
+    }
+    .fullsize-modal-header {
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 12px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border-medium);
+    }
+    .fullsize-modal-viewport {
+      flex: 1 1 auto;
+      min-height: 0;
+      width: 100%;
+      overflow: auto;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #0f172a;
+      border-radius: 10px;
+      padding: 12px;
+    }
+    .fullsize-modal-viewport.actual-size {
+      align-items: flex-start;
+      justify-content: flex-start;
+    }
+    #fullSizeCapImage {
+      display: block;
+      width: 100%;
+      height: 100%;
+      max-width: 100%;
+      max-height: 100%;
+      object-fit: contain;
+      border-radius: 10px;
+      cursor: zoom-in;
+    }
+    .fullsize-modal-viewport.actual-size #fullSizeCapImage {
+      width: auto;
+      height: auto;
+      max-width: none;
+      max-height: none;
+      margin: auto;
+      cursor: zoom-out;
     }
     @media (max-width: 640px) {
       .modal-backdrop { padding: 10px; }
@@ -1445,7 +1517,7 @@
         <div id="queueProcessedCapsPanel">
           <div class="tag-preview-header">
             <strong>Dodane kapsle z tego zdjęcia (<span id="queueProcessedCapsCount">0</span>)</strong>
-            <span id="queueProcessedCapsHint" style="font-size:0.88rem; color:var(--muted);">Szare przerywane okręgi na podglądzie oznaczają zapisane kapsle — możesz narysować brakujące okręgi i kliknąć „Wytnij i zapisz”.</span>
+            <span id="queueProcessedCapsHint" style="font-size:0.88rem; color:var(--muted);">Żółte przerywane okręgi na podglądzie oznaczają już zapisane kapsle — możesz dorysować brakujące okręgi i kliknąć „Wytnij i zapisz”.</span>
           </div>
           <div id="queueProcessedCapsList" class="queue-added-caps-grid"></div>
         </div>
@@ -1555,8 +1627,18 @@
 
     <div class="modal-body">
       <div class="modal-preview-wrap">
-        <img id="modalCapImage" src="" alt="Powiększony kapsel" />
+        <img id="modalCapImage" src="" alt="Powiększony kapsel" onclick="openFullSizeCapModal()" title="Kliknij, aby zobaczyć w pełnym rozmiarze" />
+        <div class="modal-preview-zoom-hint">Kliknij kapsel, aby otworzyć pełny rozmiar</div>
         <div class="modal-preview-actions">
+          <button
+            type="button"
+            class="secondary"
+            onclick="openFullSizeCapModal()"
+            style="padding:7px 12px; font-size:0.88rem; width:100%;"
+            title="Wyświetl zapisany obraz kapsla w pełnej rozdzielczości"
+          >
+            🔍 Pełny rozmiar
+          </button>
           <button
             type="button"
             class="secondary"
@@ -1634,6 +1716,25 @@
     <div class="modal-footer">
       <button type="button" class="secondary" onclick="closeCapModal()">Anuluj</button>
       <button type="button" class="success" onclick="saveCapModalChanges()">💾 Zapisz zmiany</button>
+    </div>
+  </div>
+</div>
+
+<!-- Podgląd kapsla w pełnym rozmiarze -->
+<div id="fullSizeCapModal" class="modal-backdrop" onclick="handleFullSizeBackdropClick(event)">
+  <div class="fullsize-modal-dialog" role="dialog" aria-modal="true" aria-labelledby="fullSizeCapTitle">
+    <div class="fullsize-modal-header">
+      <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+        <strong id="fullSizeCapTitle">Kapsel — pełny rozmiar</strong>
+        <span id="fullSizeCapDimensions" style="font-size:0.86rem; color:var(--muted);"></span>
+      </div>
+      <div style="display:flex; align-items:center; gap:8px;">
+        <button type="button" class="secondary" id="fullSizeToggleZoomBtn" onclick="toggleFullSizeCapZoom()" style="padding: 6px 12px; font-size: 0.88rem;">🔍 Skala 1:1</button>
+        <button type="button" class="secondary" onclick="closeFullSizeCapModal()" style="padding: 6px 12px;">✕</button>
+      </div>
+    </div>
+    <div id="fullSizeCapViewport" class="fullsize-modal-viewport">
+      <img id="fullSizeCapImage" src="" alt="Kapsel w pełnym rozmiarze" onclick="toggleFullSizeCapZoom()" title="Kliknij, aby przełączyć dopasowanie / skalę 1:1" />
     </div>
   </div>
 </div>
@@ -2897,6 +2998,8 @@
   let activeSourceImagePath = "";
   let activeSourceFileBlob = null;
   let activeSourceImageId = null;
+  let activeFullResImg = null;
+  let activeFullResObjectUrl = null;
 
   // Stan modala powiększonego podglądu
   let editingModalCapId = null;
@@ -2924,12 +3027,18 @@
 
   function cloneCirclesArray(circles) {
     if (!Array.isArray(circles)) return null;
-    return circles.map(c => ({
-      x: Number(c.x),
-      y: Number(c.y),
-      r: Math.max(MIN_CIRCLE_RADIUS, Number(c.r)),
-      baseR: typeof c.baseR === 'number' && Number.isFinite(c.baseR) ? c.baseR : Math.max(MIN_CIRCLE_RADIUS, Number(c.r))
-    }));
+    return circles.map(c => {
+      const cloned = {
+        x: Number(c.x),
+        y: Number(c.y),
+        r: Math.max(MIN_CIRCLE_RADIUS, Number(c.r)),
+        baseR: typeof c.baseR === 'number' && Number.isFinite(c.baseR) ? c.baseR : Math.max(MIN_CIRCLE_RADIUS, Number(c.r))
+      };
+      if (c.capId != null && Number.isFinite(Number(c.capId))) {
+        cloned.capId = Number(c.capId);
+      }
+      return cloned;
+    });
   }
 
   function getActiveQueueItem() {
@@ -2968,6 +3077,80 @@
     return '';
   }
 
+  async function reconcileQueueItemsWithCaps(items, activeDb) {
+    if (!activeDb || !Array.isArray(items) || items.length === 0) return items;
+    const allCaps = await activeDb.caps.toArray();
+    const validCapIdSet = new Set(allCaps.map(c => c.id));
+    const sourceCapsCount = new Map();
+    allCaps.forEach(c => {
+      if (c.sourceImageId != null) {
+        sourceCapsCount.set(c.sourceImageId, (sourceCapsCount.get(c.sourceImageId) || 0) + 1);
+      }
+    });
+
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      const oldSavedIds = Array.isArray(item.savedCapIds) ? item.savedCapIds : [];
+      const oldProcessed = Array.isArray(item.processedCircles) ? item.processedCircles : [];
+      const aliveSavedIds = oldSavedIds.filter(id => validCapIdSet.has(id));
+      const linkedViaSource = item.sourceImageId != null ? (sourceCapsCount.get(item.sourceImageId) || 0) : 0;
+      const totalAliveCaps = aliveSavedIds.length + (linkedViaSource > 0 ? linkedViaSource : 0);
+
+      let aliveProcessed;
+      if (totalAliveCaps === 0) {
+        aliveProcessed = [];
+      } else {
+        aliveProcessed = oldProcessed.filter((pc, idx) => {
+          if (pc && pc.capId != null && Number.isFinite(Number(pc.capId))) {
+            return validCapIdSet.has(Number(pc.capId));
+          }
+          if (oldProcessed.length === oldSavedIds.length) {
+            return validCapIdSet.has(oldSavedIds[idx]);
+          }
+          return true;
+        });
+      }
+
+      const nextStatus = totalAliveCaps > 0 ? 'processed' : 'pending';
+      const nextCircles = (item.status === 'processed' && nextStatus === 'pending' && (!Array.isArray(item.circles) || item.circles.length === 0))
+        ? null
+        : item.circles;
+
+      const changed = (
+        nextStatus !== item.status ||
+        aliveSavedIds.length !== oldSavedIds.length ||
+        aliveProcessed.length !== oldProcessed.length ||
+        nextCircles !== item.circles
+      );
+
+      if (changed) {
+        const patch = {
+          status: nextStatus,
+          savedCapIds: aliveSavedIds,
+          processedCircles: aliveProcessed,
+          circles: nextCircles
+        };
+        items[i] = { ...item, ...patch };
+        try {
+          if (activeDb.isServerAdapter && activeDb.queueItems) {
+            await activeDb.queueItems.putPatch(item.id, patch);
+          } else if (activeDb.batchQueueItems) {
+            const localPatch = { ...patch, updatedAt: Date.now() };
+            if (typeof activeDb.batchQueueItems.update === 'function') {
+              await activeDb.batchQueueItems.update(item.id, localPatch);
+            } else if (typeof activeDb.batchQueueItems.get === 'function' && typeof activeDb.batchQueueItems.put === 'function') {
+              const existing = await activeDb.batchQueueItems.get(item.id);
+              if (existing) await activeDb.batchQueueItems.put({ ...existing, ...localPatch });
+            }
+          }
+        } catch (err) {
+          console.warn('Nie udało się zsynchronizować stanu kolejki:', err);
+        }
+      }
+    }
+    return items;
+  }
+
   async function loadQueueItemsFromStore() {
     const activeDb = await initDatabase();
     if (!activeDb) return [];
@@ -2977,13 +3160,14 @@
     } else if (activeDb.batchQueueItems) {
       rows = await activeDb.batchQueueItems.toArray();
     }
-    return (Array.isArray(rows) ? rows : []).map(item => ({
+    const normalized = (Array.isArray(rows) ? rows : []).map(item => ({
       ...item,
       circles: Array.isArray(item.circles) ? cloneCirclesArray(item.circles) : null,
       processedCircles: Array.isArray(item.processedCircles) ? cloneCirclesArray(item.processedCircles) : [],
       savedCapIds: Array.isArray(item.savedCapIds) ? item.savedCapIds.map(Number).filter(Number.isFinite) : [],
       status: item.status === 'processed' ? 'processed' : 'pending'
     })).sort((a, b) => (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0) || (Number(a.id) || 0) - (Number(b.id) || 0));
+    return await reconcileQueueItemsWithCaps(normalized, activeDb);
   }
 
   async function saveQueueItemPatch(itemId, patch) {
@@ -3065,6 +3249,7 @@
 
   function closeQueueWorkspaceOnContextReset() {
     cancelPendingSensitivityDetection();
+    clearActiveFullResImage();
     if (queueCircleSaveTimer) {
       clearTimeout(queueCircleSaveTimer);
       queueCircleSaveTimer = null;
@@ -3109,6 +3294,49 @@
     const panel = document.getElementById('tagPreviewPanel');
     if (panel) {
       panel.style.display = 'none';
+    }
+  }
+
+  function cropFullResolutionCircle(c) {
+    const hasFullRes = activeFullResImg && activeFullResImg.naturalWidth > 0 && cleanCanvas.width > 0;
+    if (!hasFullRes || activeFullResImg.naturalWidth <= cleanCanvas.width) {
+      return cropCircleForOcr(c);
+    }
+
+    const scaleX = activeFullResImg.naturalWidth / cleanCanvas.width;
+    const scaleY = activeFullResImg.naturalHeight / cleanCanvas.height;
+    const pad = c.r * 1.08;
+    const sx = (c.x - pad) * scaleX;
+    const sy = (c.y - pad) * scaleY;
+    const sw = Math.max(16, Math.round(pad * 2 * scaleX));
+    const sh = Math.max(16, Math.round(pad * 2 * scaleY));
+
+    const outCanvas = document.createElement('canvas');
+    outCanvas.width = sw;
+    outCanvas.height = sh;
+    const outCtx = outCanvas.getContext('2d');
+    outCtx.fillStyle = '#ffffff';
+    outCtx.fillRect(0, 0, sw, sh);
+
+    const ix0 = Math.max(0, sx);
+    const iy0 = Math.max(0, sy);
+    const ix1 = Math.min(activeFullResImg.naturalWidth, sx + sw);
+    const iy1 = Math.min(activeFullResImg.naturalHeight, sy + sh);
+    if (ix1 > ix0 && iy1 > iy0) {
+      outCtx.drawImage(
+        activeFullResImg,
+        ix0, iy0, ix1 - ix0, iy1 - iy0,
+        ix0 - sx, iy0 - sy, ix1 - ix0, iy1 - iy0
+      );
+    }
+    return outCanvas;
+  }
+
+  function clearActiveFullResImage() {
+    activeFullResImg = null;
+    if (activeFullResObjectUrl) {
+      URL.revokeObjectURL(activeFullResObjectUrl);
+      activeFullResObjectUrl = null;
     }
   }
 
@@ -3388,15 +3616,15 @@
     return sanitizeMediaUrl(cap.image || '');
   }
 
-  function canvasToCompressedBlob(canvas) {
+  function canvasToCompressedBlob(canvas, quality = WEBP_QUALITY) {
     return new Promise((resolve) => {
       canvas.toBlob((blob) => {
         if (blob) {
           resolve(blob);
           return;
         }
-        canvas.toBlob((jpegBlob) => resolve(jpegBlob), 'image/jpeg', 0.75);
-      }, 'image/webp', WEBP_QUALITY);
+        canvas.toBlob((jpegBlob) => resolve(jpegBlob), 'image/jpeg', Math.min(0.95, quality));
+      }, 'image/webp', quality);
     });
   }
 
@@ -3526,6 +3754,7 @@
 
   function loadBitmapToCleanCanvas(source) {
     return new Promise((resolve, reject) => {
+      clearActiveFullResImage();
       const img = new Image();
       const isBlob = isBlobLike(source);
       const srcUrl = isBlob
@@ -3535,21 +3764,26 @@
         reject(new Error('Brak źródła obrazu.'));
         return;
       }
+      if (isBlob) {
+        activeFullResObjectUrl = srcUrl;
+      }
       img.onload = () => {
+        activeFullResImg = img;
+        const fullW = img.naturalWidth || img.width;
+        const fullH = img.naturalHeight || img.height;
         const targetWidth = 1200;
-        const scale = Math.min(1, targetWidth / img.width);
-        cleanCanvas.width = Math.round(img.width * scale);
-        cleanCanvas.height = Math.round(img.height * scale);
+        const scale = Math.min(1, targetWidth / fullW);
+        cleanCanvas.width = Math.round(fullW * scale);
+        cleanCanvas.height = Math.round(fullH * scale);
         cleanCtx.clearRect(0, 0, cleanCanvas.width, cleanCanvas.height);
         cleanCtx.drawImage(img, 0, 0, cleanCanvas.width, cleanCanvas.height);
 
         editorCanvas.width = cleanCanvas.width;
         editorCanvas.height = cleanCanvas.height;
-        if (isBlob) URL.revokeObjectURL(srcUrl);
         resolve();
       };
       img.onerror = (err) => {
-        if (isBlob) URL.revokeObjectURL(srcUrl);
+        clearActiveFullResImage();
         reject(err || new Error('Nie udało się wczytać obrazu.'));
       };
       img.src = srcUrl;
@@ -3727,9 +3961,14 @@
         let nextProcessedCircles = Array.isArray(activeItem.processedCircles)
           ? cloneCirclesArray(activeItem.processedCircles)
           : [];
-        const removedIdx = oldSavedIds.indexOf(numericId);
-        if (removedIdx >= 0 && nextProcessedCircles.length === oldSavedIds.length) {
-          nextProcessedCircles.splice(removedIdx, 1);
+        const hasTaggedCircles = nextProcessedCircles.some(pc => pc && pc.capId != null);
+        if (hasTaggedCircles) {
+          nextProcessedCircles = nextProcessedCircles.filter(pc => Number(pc.capId) !== numericId);
+        } else {
+          const removedIdx = oldSavedIds.indexOf(numericId);
+          if (removedIdx >= 0 && nextProcessedCircles.length === oldSavedIds.length) {
+            nextProcessedCircles.splice(removedIdx, 1);
+          }
         }
         const nextSavedCapIds = oldSavedIds.filter(id => id !== numericId);
 
@@ -3739,6 +3978,9 @@
           savedIdSet.has(c.id) || (activeItem.sourceImageId != null && c.sourceImageId === activeItem.sourceImageId)
         );
         const nextStatus = remainingForItem.length > 0 ? 'processed' : 'pending';
+        if (nextStatus === 'pending') {
+          nextProcessedCircles = [];
+        }
 
         await saveQueueItemPatch(activeItem.id, {
           status: nextStatus,
@@ -4206,19 +4448,34 @@
     const activeItem = getActiveQueueItem();
     if (activeItem && Array.isArray(activeItem.processedCircles) && activeItem.processedCircles.length > 0) {
       editorCtx.save();
-      editorCtx.setLineDash([6, 4]);
       activeItem.processedCircles.forEach((pc) => {
+        editorCtx.save();
+        editorCtx.setLineDash([8, 5]);
         editorCtx.beginPath();
         editorCtx.arc(pc.x, pc.y, pc.r, 0, Math.PI * 2);
-        editorCtx.lineWidth = 2;
-        editorCtx.strokeStyle = 'rgba(148, 163, 184, 0.85)';
-        editorCtx.stroke();
-        editorCtx.fillStyle = 'rgba(148, 163, 184, 0.14)';
+        editorCtx.fillStyle = 'rgba(251, 191, 36, 0.16)';
         editorCtx.fill();
+        editorCtx.lineWidth = 5;
+        editorCtx.strokeStyle = 'rgba(15, 23, 42, 0.82)';
+        editorCtx.stroke();
+        editorCtx.lineWidth = 3;
+        editorCtx.strokeStyle = '#fbbf24';
+        editorCtx.stroke();
+        editorCtx.restore();
 
-        editorCtx.fillStyle = 'rgba(226, 232, 240, 0.9)';
-        editorCtx.font = 'bold 12px sans-serif';
-        editorCtx.fillText('✓', pc.x - 5, pc.y + 4);
+        editorCtx.beginPath();
+        editorCtx.arc(pc.x, pc.y, 11, 0, Math.PI * 2);
+        editorCtx.fillStyle = 'rgba(15, 23, 42, 0.82)';
+        editorCtx.fill();
+        editorCtx.lineWidth = 2;
+        editorCtx.strokeStyle = '#fbbf24';
+        editorCtx.stroke();
+
+        editorCtx.fillStyle = '#fbbf24';
+        editorCtx.font = 'bold 13px sans-serif';
+        editorCtx.textAlign = 'center';
+        editorCtx.textBaseline = 'middle';
+        editorCtx.fillText('✓', pc.x, pc.y + 0.5);
       });
       editorCtx.restore();
     }
@@ -4375,6 +4632,7 @@
 
   function closeStaging() {
     cancelPendingSensitivityDetection();
+    clearActiveFullResImage();
     if (queueCircleSaveTimer) {
       clearTimeout(queueCircleSaveTimer);
       queueCircleSaveTimer = null;
@@ -4469,13 +4727,8 @@
           candidates = evaluated.candidates;
         }
 
-        const thumbCanvas = document.createElement('canvas');
-        thumbCanvas.width = STORED_CAP_SIZE;
-        thumbCanvas.height = STORED_CAP_SIZE;
-        const thumbCtx = thumbCanvas.getContext('2d');
-        thumbCtx.drawImage(rawCropCanvas, 0, 0, STORED_CAP_SIZE, STORED_CAP_SIZE);
-
-        const imageBlob = await canvasToCompressedBlob(thumbCanvas);
+        const fullResCropCanvas = cropFullResolutionCircle(c);
+        const imageBlob = await canvasToCompressedBlob(fullResCropCanvas, 0.92);
 
         stagedItems.push({
           imageBlob,
@@ -4523,9 +4776,13 @@
           queueCircleSaveTimer = null;
         }
         queueCircleSavePendingItemId = null;
+        const newProcessedEntries = (cloneCirclesArray(currentCircles) || []).map((c, idx) => ({
+          ...c,
+          ...(createdCapIds[idx] != null ? { capId: createdCapIds[idx] } : {})
+        }));
         const mergedProcessed = [
           ...(activeQueueItem.processedCircles || []),
-          ...(cloneCirclesArray(currentCircles) || [])
+          ...newProcessedEntries
         ];
         const mergedCapIds = Array.from(new Set([
           ...(activeQueueItem.savedCapIds || []),
@@ -5167,8 +5424,19 @@
     document.getElementById('modalTitle').innerText = `Kapsel #${cap.id}`;
     document.getElementById('modalCapMeta').innerHTML = `
       <strong>Dodano:</strong> ${escapeHtml(createdStr)}<br />
-      <strong>Zmodyfikowano:</strong> ${escapeHtml(updatedStr)}
+      <strong>Zmodyfikowano:</strong> ${escapeHtml(updatedStr)}<br />
+      <strong>Rozmiar zapisu:</strong> <span id="modalCapSizeText">...</span>
     `;
+    imgEl.onload = () => {
+      const sizeEl = document.getElementById('modalCapSizeText');
+      if (sizeEl && imgEl.naturalWidth > 0) {
+        sizeEl.textContent = `${imgEl.naturalWidth} × ${imgEl.naturalHeight} px`;
+      }
+    };
+    if (imgEl.complete && imgEl.naturalWidth > 0) {
+      const sizeEl = document.getElementById('modalCapSizeText');
+      if (sizeEl) sizeEl.textContent = `${imgEl.naturalWidth} × ${imgEl.naturalHeight} px`;
+    }
 
     const statusEl = document.getElementById('modalSourceStatus');
     statusEl.className = 'source-status';
@@ -5620,7 +5888,61 @@
     await renderCatalog();
   }
 
+  function openFullSizeCapModal() {
+    const modalImg = document.getElementById('modalCapImage');
+    const fullImg = document.getElementById('fullSizeCapImage');
+    const viewport = document.getElementById('fullSizeCapViewport');
+    const dimsEl = document.getElementById('fullSizeCapDimensions');
+    const zoomBtn = document.getElementById('fullSizeToggleZoomBtn');
+    const titleEl = document.getElementById('fullSizeCapTitle');
+    if (!modalImg || !modalImg.src || !fullImg) return;
+
+    if (viewport) viewport.classList.remove('actual-size');
+    if (zoomBtn) zoomBtn.textContent = '🔍 Skala 1:1';
+    if (titleEl) {
+      titleEl.textContent = editingModalCapId != null
+        ? `Kapsel #${editingModalCapId} — pełny rozmiar`
+        : 'Kapsel — pełny rozmiar';
+    }
+    if (dimsEl) dimsEl.textContent = '';
+
+    fullImg.onload = () => {
+      if (dimsEl && fullImg.naturalWidth > 0) {
+        dimsEl.textContent = `(${fullImg.naturalWidth} × ${fullImg.naturalHeight} px)`;
+      }
+    };
+    fullImg.src = modalImg.src;
+    if (fullImg.complete && fullImg.naturalWidth > 0 && dimsEl) {
+      dimsEl.textContent = `(${fullImg.naturalWidth} × ${fullImg.naturalHeight} px)`;
+    }
+    document.getElementById('fullSizeCapModal').classList.add('open');
+  }
+
+  function closeFullSizeCapModal() {
+    const modal = document.getElementById('fullSizeCapModal');
+    if (modal) modal.classList.remove('open');
+    const fullImg = document.getElementById('fullSizeCapImage');
+    if (fullImg) fullImg.removeAttribute('src');
+  }
+
+  function toggleFullSizeCapZoom() {
+    const viewport = document.getElementById('fullSizeCapViewport');
+    const zoomBtn = document.getElementById('fullSizeToggleZoomBtn');
+    if (!viewport) return;
+    const isActual = viewport.classList.toggle('actual-size');
+    if (zoomBtn) {
+      zoomBtn.textContent = isActual ? '↔️ Dopasuj do okna' : '🔍 Skala 1:1';
+    }
+  }
+
+  function handleFullSizeBackdropClick(e) {
+    if (e.target.id === 'fullSizeCapModal') {
+      closeFullSizeCapModal();
+    }
+  }
+
   function closeCapModal() {
+    closeFullSizeCapModal();
     document.getElementById('capModal').classList.remove('open');
     editingModalCapId = null;
     modalDraftTags = [];
@@ -5640,7 +5962,10 @@
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
-      if (document.getElementById('backupImagesModal').classList.contains('open')) {
+      const fullModal = document.getElementById('fullSizeCapModal');
+      if (fullModal && fullModal.classList.contains('open')) {
+        closeFullSizeCapModal();
+      } else if (document.getElementById('backupImagesModal').classList.contains('open')) {
         closeBackupImagesModal();
       } else if (document.getElementById('capModal').classList.contains('open')) {
         closeCapModal();
@@ -5789,7 +6114,16 @@
     await activeDb.caps.bulkDelete([...selectedCapIds]);
     selectedCapIds.clear();
     lastSelectedCapId = null;
-    renderCatalog();
+
+    if (isQueueWorkspaceOpen) {
+      batchQueue = await loadQueueItemsFromStore();
+      drawEditorCanvas();
+      await renderQueueSidebar();
+    } else {
+      await loadQueueItemsFromStore();
+    }
+    await refreshQueueSummaryBadge();
+    await renderCatalog();
   }
 
   function selectAllVisible() {
