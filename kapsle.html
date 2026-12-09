@@ -537,10 +537,30 @@
     .canvas-wrapper {
       position: relative;
       display: inline-block;
+      min-width: 280px;
+      min-height: 220px;
       max-width: 100%;
       overflow: auto;
       background: #1e293b;
       border-radius: 8px;
+    }
+    .canvas-loading-overlay {
+      position: absolute;
+      inset: 0;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 16px;
+      background: rgba(15, 23, 42, 0.72);
+      color: #f8fafc;
+      font-size: 1rem;
+      font-weight: 700;
+      z-index: 5;
+      pointer-events: none;
+    }
+    .canvas-loading-overlay.visible {
+      display: flex;
     }
     #editorCanvas {
       display: block;
@@ -1496,6 +1516,7 @@
 
         <div class="canvas-wrapper" id="editorCanvasWrapper">
           <canvas id="editorCanvas"></canvas>
+          <div id="editorCanvasLoadingOverlay" class="canvas-loading-overlay">⏳ Wczytywanie pełnego zdjęcia...</div>
         </div>
         <p class="hint" id="editorCanvasHint">
           <strong>Sterowanie edytorem:</strong> <strong>Kliknij środek i przeciągnij na zewnątrz</strong> na pustym miejscu, aby dodać nowy okrąg • <strong>Przeciągnij wnętrze</strong> okręgu, aby go przesunąć • <strong>Przeciągnij krawędź</strong> okręgu, aby zmienić jego rozmiar • <strong>Kliknij prawym przyciskiem (lub Shift+Klik)</strong>, aby usunąć okrąg.
@@ -4113,11 +4134,26 @@
     }
   }
 
+  let queueSelectRequestToken = 0;
+
+  function setEditorCanvasLoading(isLoading, message = '⏳ Wczytywanie pełnego zdjęcia...') {
+    const el = document.getElementById('editorCanvasLoadingOverlay');
+    if (!el) return;
+    if (isLoading) {
+      el.textContent = message;
+      el.classList.add('visible');
+    } else {
+      el.classList.remove('visible');
+    }
+  }
+
   async function selectQueueItemById(itemId) {
+    const selectToken = ++queueSelectRequestToken;
     cancelPendingSensitivityDetection();
     await flushPendingQueueCirclesSave();
     const idx = batchQueue.findIndex(q => q.id === itemId);
     if (idx < 0) {
+      setEditorCanvasLoading(false);
       activeQueueItemId = null;
       batchQueueIndex = -1;
       const emptyPh = document.getElementById('queueEmptyPlaceholder');
@@ -4151,10 +4187,22 @@
     activeSourceImageId = item.sourceImageId ?? null;
 
     document.getElementById('stagingArea').style.display = 'block';
+    setEditorCanvasLoading(true, `⏳ Wczytywanie pełnego zdjęcia (${item.name || `#${item.id}`})...`);
     updateBatchQueueUi();
     await renderQueueSidebar();
 
-    await loadBitmapToCleanCanvas(item.blob || item.url);
+    try {
+      await loadBitmapToCleanCanvas(item.blob || item.url);
+    } catch (err) {
+      if (selectToken === queueSelectRequestToken) {
+        setEditorCanvasLoading(false);
+      }
+      throw err;
+    }
+    if (selectToken !== queueSelectRequestToken) {
+      return;
+    }
+    setEditorCanvasLoading(false);
     if (!isBlobLike(item.thumbBlob) && !item.thumbUrl && activeFullResImg) {
       createQueueThumbnailBlob(activeFullResImg, 320).then((tb) => {
         if (tb) persistQueueItemThumbnail(item, tb).catch(() => {});
@@ -4907,6 +4955,8 @@
   });
 
   function closeStaging() {
+    queueSelectRequestToken++;
+    setEditorCanvasLoading(false);
     cancelPendingSensitivityDetection();
     clearActiveFullResImage();
     if (queueCircleSaveTimer) {
@@ -8708,11 +8758,32 @@
       gap: 8px;
     }
     .admin-queue-canvas-wrap {
+      position: relative;
       display: inline-block;
+      min-width: 280px;
+      min-height: 220px;
       max-width: 100%;
       overflow: auto;
       background: #1e293b;
       border-radius: 8px;
+    }
+    .admin-queue-canvas-loading {
+      position: absolute;
+      inset: 0;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 16px;
+      background: rgba(15, 23, 42, 0.72);
+      color: #f8fafc;
+      font-size: 0.96rem;
+      font-weight: 700;
+      z-index: 5;
+      pointer-events: none;
+    }
+    .admin-queue-canvas-loading.visible {
+      display: flex;
     }
     #adminPreviewQueueCanvas {
       display: block;
@@ -8926,6 +8997,7 @@
           <div class="admin-queue-main">
             <div class="admin-queue-canvas-wrap">
               <canvas id="adminPreviewQueueCanvas"></canvas>
+              <div id="adminPreviewQueueLoading" class="admin-queue-canvas-loading">⏳ Wczytywanie pełnego zdjęcia...</div>
             </div>
           </div>
         </div>
@@ -9018,13 +9090,23 @@
   function drawAdminPreviewQueueCanvas(canvasEl, queueItem) {
     if (!canvasEl || !queueItem || !adminPreviewWindowRef || adminPreviewWindowRef.closed) return;
     const renderToken = ++adminPreviewQueueRenderToken;
+    const loadingEl = adminPreviewWindowRef.document.getElementById('adminPreviewQueueLoading');
     const imgUrl = sanitizeMediaUrl(resolveAbsoluteMediaUrl(queueItem.url || ''));
-    if (!imgUrl) return;
+    if (!imgUrl) {
+      if (loadingEl) loadingEl.classList.remove('visible');
+      return;
+    }
+
+    if (loadingEl) {
+      loadingEl.textContent = `⏳ Wczytywanie pełnego zdjęcia (${queueItem.name || `#${queueItem.id}`})...`;
+      loadingEl.classList.add('visible');
+    }
 
     const img = new adminPreviewWindowRef.Image();
     img.onload = () => {
       if (renderToken !== adminPreviewQueueRenderToken) return;
       if (!adminPreviewWindowRef || adminPreviewWindowRef.closed) return;
+      if (loadingEl) loadingEl.classList.remove('visible');
       const fullW = img.naturalWidth || img.width;
       const fullH = img.naturalHeight || img.height;
       const scale = Math.min(1, 1200 / Math.max(1, fullW));
@@ -9035,6 +9117,12 @@
       ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
       ctx.drawImage(img, 0, 0, canvasEl.width, canvasEl.height);
       drawQueueCirclesOnCtx(ctx, queueItem.circles, queueItem.processedCircles, -1);
+    };
+    img.onerror = () => {
+      if (renderToken !== adminPreviewQueueRenderToken) return;
+      if (loadingEl) {
+        loadingEl.textContent = '❌ Nie udało się wczytać zdjęcia.';
+      }
     };
     img.src = imgUrl;
   }
