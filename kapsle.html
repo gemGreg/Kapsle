@@ -4546,66 +4546,78 @@
   // ==========================================
   // 3. INTERAKTYWNY EDYTOR OKRĘGÓW
   // ==========================================
+  function drawQueueCirclesOnCtx(ctx, pendingCircles, processedCircles, activeIndex = -1) {
+    if (!ctx) return;
+    if (Array.isArray(processedCircles) && processedCircles.length > 0) {
+      ctx.save();
+      processedCircles.forEach((pc) => {
+        ctx.save();
+        ctx.setLineDash([8, 5]);
+        ctx.beginPath();
+        ctx.arc(pc.x, pc.y, pc.r, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(251, 191, 36, 0.16)';
+        ctx.fill();
+        ctx.lineWidth = 5;
+        ctx.strokeStyle = 'rgba(15, 23, 42, 0.82)';
+        ctx.stroke();
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = '#fbbf24';
+        ctx.stroke();
+        ctx.restore();
+
+        ctx.beginPath();
+        ctx.arc(pc.x, pc.y, 11, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = '#fbbf24';
+        ctx.stroke();
+
+        ctx.fillStyle = '#fbbf24';
+        ctx.font = 'bold 13px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('✓', pc.x, pc.y + 0.5);
+      });
+      ctx.restore();
+    }
+
+    if (Array.isArray(pendingCircles) && pendingCircles.length > 0) {
+      pendingCircles.forEach((c, idx) => {
+        const isActive = idx === activeIndex;
+
+        ctx.beginPath();
+        ctx.arc(c.x, c.y, c.r, 0, Math.PI * 2);
+        ctx.lineWidth = isActive ? 4 : 3;
+        ctx.strokeStyle = isActive ? '#38bdf8' : '#22c55e';
+        ctx.stroke();
+
+        ctx.fillStyle = isActive ? 'rgba(56, 189, 248, 0.20)' : 'rgba(34, 197, 94, 0.15)';
+        ctx.fill();
+
+        ctx.beginPath();
+        ctx.arc(c.x, c.y, 3, 0, Math.PI * 2);
+        ctx.fillStyle = isActive ? '#38bdf8' : '#22c55e';
+        ctx.fill();
+
+        ctx.fillStyle = isActive ? '#0284c7' : '#16a34a';
+        ctx.font = 'bold 14px sans-serif';
+        ctx.fillText(`#${idx + 1}`, c.x - 10, c.y - 6);
+      });
+    }
+  }
+
   function drawEditorCanvas() {
     editorCtx.clearRect(0, 0, editorCanvas.width, editorCanvas.height);
     editorCtx.drawImage(cleanCanvas, 0, 0);
 
     const activeItem = getActiveQueueItem();
-    if (activeItem && Array.isArray(activeItem.processedCircles) && activeItem.processedCircles.length > 0) {
-      editorCtx.save();
-      activeItem.processedCircles.forEach((pc) => {
-        editorCtx.save();
-        editorCtx.setLineDash([8, 5]);
-        editorCtx.beginPath();
-        editorCtx.arc(pc.x, pc.y, pc.r, 0, Math.PI * 2);
-        editorCtx.fillStyle = 'rgba(251, 191, 36, 0.16)';
-        editorCtx.fill();
-        editorCtx.lineWidth = 5;
-        editorCtx.strokeStyle = 'rgba(15, 23, 42, 0.82)';
-        editorCtx.stroke();
-        editorCtx.lineWidth = 3;
-        editorCtx.strokeStyle = '#fbbf24';
-        editorCtx.stroke();
-        editorCtx.restore();
-
-        editorCtx.beginPath();
-        editorCtx.arc(pc.x, pc.y, 11, 0, Math.PI * 2);
-        editorCtx.fillStyle = 'rgba(15, 23, 42, 0.82)';
-        editorCtx.fill();
-        editorCtx.lineWidth = 2;
-        editorCtx.strokeStyle = '#fbbf24';
-        editorCtx.stroke();
-
-        editorCtx.fillStyle = '#fbbf24';
-        editorCtx.font = 'bold 13px sans-serif';
-        editorCtx.textAlign = 'center';
-        editorCtx.textBaseline = 'middle';
-        editorCtx.fillText('✓', pc.x, pc.y + 0.5);
-      });
-      editorCtx.restore();
-    }
-
-    currentCircles.forEach((c, idx) => {
-      const isActive = idx === activeCircleIdx;
-
-      editorCtx.beginPath();
-      editorCtx.arc(c.x, c.y, c.r, 0, Math.PI * 2);
-      editorCtx.lineWidth = isActive ? 4 : 3;
-      editorCtx.strokeStyle = isActive ? '#38bdf8' : '#22c55e';
-      editorCtx.stroke();
-
-      editorCtx.fillStyle = isActive ? 'rgba(56, 189, 248, 0.20)' : 'rgba(34, 197, 94, 0.15)';
-      editorCtx.fill();
-
-      editorCtx.beginPath();
-      editorCtx.arc(c.x, c.y, 3, 0, Math.PI * 2);
-      editorCtx.fillStyle = isActive ? '#38bdf8' : '#22c55e';
-      editorCtx.fill();
-
-      editorCtx.fillStyle = isActive ? '#0284c7' : '#16a34a';
-      editorCtx.font = 'bold 14px sans-serif';
-      editorCtx.fillText(`#${idx + 1}`, c.x - 10, c.y - 6);
-    });
+    drawQueueCirclesOnCtx(
+      editorCtx,
+      currentCircles,
+      activeItem ? activeItem.processedCircles : [],
+      activeCircleIdx
+    );
 
     document.getElementById('detectedCount').innerText = currentCircles.length;
   }
@@ -8380,10 +8392,12 @@
   let adminPreviewWindowRef = null;
   let adminPreviewUsers = [];
   let adminPreviewSelectedEmail = '';
-  let adminPreviewData = null; // { user, caps, boxes }
+  let adminPreviewData = null; // { user, caps, boxes, queueItems }
   let adminPreviewTagFilters = new Set();
   let adminPreviewTagMatchAll = false;
   let adminPreviewSortMode = 'updated_desc';
+  let adminPreviewSelectedQueueItemId = null;
+  let adminPreviewQueueRenderToken = 0;
 
   function closeAdminPreviewWindow() {
     if (adminPreviewWindowRef && !adminPreviewWindowRef.closed) {
@@ -8396,6 +8410,8 @@
     adminPreviewTagFilters.clear();
     adminPreviewTagMatchAll = false;
     adminPreviewSortMode = 'updated_desc';
+    adminPreviewSelectedQueueItemId = null;
+    adminPreviewQueueRenderToken = 0;
   }
 
   function setAdminPreviewStatus(message, isWarning = false) {
@@ -8419,6 +8435,138 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Podgląd kolekcji użytkownika (tylko do odczytu)</title>
   <style>${buildSharedPopupCss(72)}
+    .admin-queue-section-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 10px;
+      font-size: 0.94rem;
+    }
+    .admin-queue-workspace {
+      display: flex;
+      gap: 14px;
+      align-items: flex-start;
+    }
+    .admin-queue-sidebar {
+      width: 196px;
+      flex: 0 0 196px;
+      max-height: 540px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border-medium);
+      border-radius: 10px;
+      padding: 8px;
+      overflow-y: auto;
+    }
+    .admin-queue-thumb-card {
+      border: 2px solid var(--border-medium);
+      border-radius: 8px;
+      background: var(--surface);
+      padding: 4px;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .admin-queue-thumb-card:hover {
+      border-color: var(--primary);
+    }
+    .admin-queue-thumb-card.active {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.25);
+    }
+    .admin-queue-thumb-media {
+      position: relative;
+      width: 100%;
+      height: 98px;
+      border-radius: 6px;
+      overflow: hidden;
+      background: #1e293b;
+    }
+    .admin-queue-thumb-media img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .admin-queue-thumb-card.processed .admin-queue-thumb-media img {
+      opacity: 0.72;
+    }
+    .admin-queue-thumb-check {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      width: 32px;
+      height: 32px;
+      border-radius: 50%;
+      background: rgba(22, 163, 74, 0.92);
+      color: #ffffff;
+      border: 2px solid #ffffff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 16px;
+      font-weight: 900;
+      pointer-events: none;
+    }
+    .admin-queue-thumb-name {
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .admin-queue-thumb-meta {
+      font-size: 0.76rem;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      gap: 4px;
+    }
+    .admin-queue-main {
+      flex: 1 1 auto;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .admin-queue-canvas-wrap {
+      display: inline-block;
+      max-width: 100%;
+      overflow: auto;
+      background: #1e293b;
+      border-radius: 8px;
+    }
+    #adminPreviewQueueCanvas {
+      display: block;
+      max-width: 100%;
+      height: auto;
+    }
+    @media (max-width: 640px) {
+      .admin-queue-workspace {
+        flex-direction: column;
+      }
+      .admin-queue-sidebar {
+        width: 100%;
+        flex: none;
+        max-height: none;
+        flex-direction: row;
+        overflow-x: auto;
+        overflow-y: hidden;
+      }
+      .admin-queue-thumb-card {
+        flex: 0 0 128px;
+      }
+      .admin-queue-thumb-media {
+        height: 78px;
+      }
+    }
   </style>
 </head>
 <body>
@@ -8501,88 +8649,183 @@
     const previewUser = adminPreviewData.user || {};
     const allCaps = Array.isArray(adminPreviewData.caps) ? adminPreviewData.caps : [];
     const allBoxes = Array.isArray(adminPreviewData.boxes) ? adminPreviewData.boxes : [];
+    const allQueueItems = Array.isArray(adminPreviewData.queueItems) ? adminPreviewData.queueItems : [];
     const boxNameById = new Map(allBoxes.map(b => [b.id, b.name]));
 
     if (summaryEl) {
       summaryEl.textContent = previewUser.hasLoggedIn
-        ? `${previewUser.email} • Kapsle: ${allCaps.length}`
+        ? `${previewUser.email} • Kapsle: ${allCaps.length} • Kolejka: ${allQueueItems.length}`
         : `${previewUser.email} • Konto nieaktywne (0 logowań)`;
     }
 
-    if (allCaps.length === 0) {
+    if (allCaps.length === 0 && allQueueItems.length === 0) {
       container.innerHTML = `<div class="c-empty">${
         previewUser.hasLoggedIn
-          ? 'Wybrane konto nie ma jeszcze żadnych kapsli.'
+          ? 'Wybrane konto nie ma jeszcze żadnych kapsli ani zdjęć w kolejce.'
           : 'Ten użytkownik nie logował się jeszcze do aplikacji i nie ma kolekcji na serwerze.'
       }</div>`;
       return;
     }
 
-    container.appendChild(
-      buildBoxesTagFilterBar(
-        popupDoc,
-        '🏷️ Filtruj według tagów:',
-        allCaps,
-        adminPreviewTagFilters,
-        '',
-        () => renderAdminPreviewContent(),
-        {
-          layoutKey: 'adminPreviewTagCloudHeight',
-          matchAll: adminPreviewTagMatchAll,
-          onToggleMatchAll: (checked) => {
-            adminPreviewTagMatchAll = checked;
-            renderAdminPreviewContent();
+    if (allCaps.length > 0) {
+      container.appendChild(
+        buildBoxesTagFilterBar(
+          popupDoc,
+          '🏷️ Filtruj według tagów:',
+          allCaps,
+          adminPreviewTagFilters,
+          '',
+          () => renderAdminPreviewContent(),
+          {
+            layoutKey: 'adminPreviewTagCloudHeight',
+            matchAll: adminPreviewTagMatchAll,
+            onToggleMatchAll: (checked) => {
+              adminPreviewTagMatchAll = checked;
+              renderAdminPreviewContent();
+            }
           }
-        }
-      )
-    );
+        )
+      );
 
-    const visibleCaps = sortCapsList(
-      allCaps.filter(cap => capMatchesSelectedTags(cap, adminPreviewTagFilters, adminPreviewTagMatchAll)),
-      adminPreviewSortMode,
-      boxNameById
-    );
+      const visibleCaps = sortCapsList(
+        allCaps.filter(cap => capMatchesSelectedTags(cap, adminPreviewTagFilters, adminPreviewTagMatchAll)),
+        adminPreviewSortMode,
+        boxNameById
+      );
 
-    if (summaryEl) {
-      summaryEl.textContent = `${previewUser.email} • Widoczne: ${visibleCaps.length} / ${allCaps.length}`;
+      if (summaryEl) {
+        summaryEl.textContent = `${previewUser.email} • Widoczne: ${visibleCaps.length} / ${allCaps.length} • Kolejka: ${allQueueItems.length}`;
+      }
+
+      const sectionEl = popupDoc.createElement('section');
+      sectionEl.className = 'c-section';
+
+      const gridEl = popupDoc.createElement('div');
+      gridEl.className = 'c-grid';
+
+      if (visibleCaps.length === 0) {
+        const emptyEl = popupDoc.createElement('div');
+        emptyEl.className = 'c-section-empty';
+        emptyEl.textContent = 'Brak kapsli pasujących do wybranych tagów.';
+        gridEl.appendChild(emptyEl);
+      } else {
+        const frag = popupDoc.createDocumentFragment();
+        const noopUrls = [];
+        visibleCaps.forEach(cap => {
+          const boxName = cap.boxId != null ? (boxNameById.get(cap.boxId) || null) : null;
+          frag.appendChild(
+            createSharedCapTile(popupDoc, adminPreviewWindowRef, noopUrls, cap, {
+              readOnly: true,
+              boxName,
+              showLabel: true,
+              onReadOnlyClick: (clickedCap) => selectTagsFromPreviewCap(clickedCap)
+            })
+          );
+        });
+        gridEl.appendChild(frag);
+      }
+
+      sectionEl.appendChild(gridEl);
+      container.appendChild(sectionEl);
     }
 
-    const sectionEl = popupDoc.createElement('section');
-    sectionEl.className = 'c-section';
+    if (allQueueItems.length > 0) {
+      if (adminPreviewSelectedQueueItemId == null || !allQueueItems.some(q => q.id === adminPreviewSelectedQueueItemId)) {
+        adminPreviewSelectedQueueItemId = allQueueItems[0].id;
+      }
+      const selectedQ = allQueueItems.find(q => q.id === adminPreviewSelectedQueueItemId) || allQueueItems[0];
 
-    const gridEl = popupDoc.createElement('div');
-    gridEl.className = 'c-grid';
+      const qSection = popupDoc.createElement('section');
+      qSection.className = 'c-section';
+      qSection.style.marginTop = allCaps.length > 0 ? '18px' : '0';
 
-    if (visibleCaps.length === 0) {
-      const emptyEl = popupDoc.createElement('div');
-      emptyEl.className = 'c-section-empty';
-      emptyEl.textContent = 'Brak kapsli pasujących do wybranych tagów.';
-      gridEl.appendChild(emptyEl);
-    } else {
-      const frag = popupDoc.createDocumentFragment();
-      const noopUrls = [];
-      visibleCaps.forEach(cap => {
-        const boxName = cap.boxId != null ? (boxNameById.get(cap.boxId) || null) : null;
-        frag.appendChild(
-          createSharedCapTile(popupDoc, adminPreviewWindowRef, noopUrls, cap, {
-            readOnly: true,
-            boxName,
-            showLabel: true,
-            onReadOnlyClick: (clickedCap) => selectTagsFromPreviewCap(clickedCap)
-          })
-        );
+      const processedCount = Array.isArray(selectedQ.processedCircles) ? selectedQ.processedCircles.length : 0;
+      const pendingCount = Array.isArray(selectedQ.circles) ? selectedQ.circles.length : 0;
+
+      qSection.innerHTML = `
+        <div class="admin-queue-section-header">
+          <strong>📚 Zdjęcia z kolejki — podgląd z okręgami (${allQueueItems.length})</strong>
+          <span style="color:var(--muted); font-size:0.86rem;">
+            Wybrane: <strong>${escapeHtml(selectedQ.name || `Obraz #${selectedQ.id}`)}</strong> •
+            Zapisane (żółte): ${processedCount} • Oczekujące (zielone): ${pendingCount}
+          </span>
+        </div>
+        <div class="admin-queue-workspace">
+          <aside class="admin-queue-sidebar" id="adminPreviewQueueSidebar"></aside>
+          <div class="admin-queue-main">
+            <div class="admin-queue-canvas-wrap">
+              <canvas id="adminPreviewQueueCanvas"></canvas>
+            </div>
+          </div>
+        </div>
+      `;
+      container.appendChild(qSection);
+
+      const qSidebar = popupDoc.getElementById('adminPreviewQueueSidebar');
+      allQueueItems.forEach(item => {
+        const isActive = item.id === selectedQ.id;
+        const isProcessed = item.status === 'processed';
+        const thumbUrl = sanitizeMediaUrl(resolveAbsoluteMediaUrl(item.url || ''));
+        const qPend = Array.isArray(item.circles) ? item.circles.length : 0;
+        const qProc = Array.isArray(item.processedCircles) ? item.processedCircles.length : 0;
+
+        const card = popupDoc.createElement('div');
+        card.className = `admin-queue-thumb-card${isActive ? ' active' : ''}${isProcessed ? ' processed' : ''}`;
+        card.dataset.adminQueueId = String(item.id);
+        card.innerHTML = `
+          <div class="admin-queue-thumb-media">
+            ${thumbUrl ? `<img src="${escapeHtml(thumbUrl)}" alt="${escapeHtml(item.name)}" />` : ''}
+            ${isProcessed ? `<span class="admin-queue-thumb-check" title="Przetworzono">✓</span>` : ''}
+          </div>
+          <div class="admin-queue-thumb-name" title="${escapeHtml(item.name)}">${escapeHtml(item.name || `Obraz #${item.id}`)}</div>
+          <div class="admin-queue-thumb-meta">
+            <span>${isProcessed ? '✓ Przetworzono' : 'Do zrobienia'}</span>
+            <span>${qProc > 0 ? `${qProc} zap.` : `${qPend} okr.`}</span>
+          </div>
+        `;
+        card.onclick = () => {
+          adminPreviewSelectedQueueItemId = item.id;
+          renderAdminPreviewContent();
+        };
+        if (qSidebar) qSidebar.appendChild(card);
       });
-      gridEl.appendChild(frag);
-    }
 
-    sectionEl.appendChild(gridEl);
-    container.appendChild(sectionEl);
+      const qCanvas = popupDoc.getElementById('adminPreviewQueueCanvas');
+      if (qCanvas) {
+        drawAdminPreviewQueueCanvas(qCanvas, selectedQ);
+      }
+    }
+  }
+
+  function drawAdminPreviewQueueCanvas(canvasEl, queueItem) {
+    if (!canvasEl || !queueItem || !adminPreviewWindowRef || adminPreviewWindowRef.closed) return;
+    const renderToken = ++adminPreviewQueueRenderToken;
+    const imgUrl = sanitizeMediaUrl(resolveAbsoluteMediaUrl(queueItem.url || ''));
+    if (!imgUrl) return;
+
+    const img = new adminPreviewWindowRef.Image();
+    img.onload = () => {
+      if (renderToken !== adminPreviewQueueRenderToken) return;
+      if (!adminPreviewWindowRef || adminPreviewWindowRef.closed) return;
+      const fullW = img.naturalWidth || img.width;
+      const fullH = img.naturalHeight || img.height;
+      const scale = Math.min(1, 1200 / Math.max(1, fullW));
+      canvasEl.width = Math.max(1, Math.round(fullW * scale));
+      canvasEl.height = Math.max(1, Math.round(fullH * scale));
+
+      const ctx = canvasEl.getContext('2d');
+      ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
+      ctx.drawImage(img, 0, 0, canvasEl.width, canvasEl.height);
+      drawQueueCirclesOnCtx(ctx, queueItem.circles, queueItem.processedCircles, -1);
+    };
+    img.src = imgUrl;
   }
 
   async function loadAdminPreviewForEmail(email) {
     const cleanEmail = String(email || '').trim().toLowerCase();
     adminPreviewSelectedEmail = cleanEmail;
     adminPreviewTagFilters.clear();
+    adminPreviewSelectedQueueItemId = null;
 
     if (!cleanEmail) {
       adminPreviewData = null;

@@ -460,7 +460,7 @@ def _serialize_source_image(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
-def _serialize_queue_item(row: sqlite3.Row) -> dict[str, Any]:
+def _serialize_queue_item(row: sqlite3.Row, image_url_prefix: str = "/api/media/queue") -> dict[str, Any]:
     circles = json.loads(row["circles_json"]) if row["circles_json"] is not None else None
     processed_circles = json.loads(row["processed_circles_json"] or "[]")
     saved_cap_ids = json.loads(row["saved_cap_ids_json"] or "[]")
@@ -476,7 +476,7 @@ def _serialize_queue_item(row: sqlite3.Row) -> dict[str, Any]:
         "sourceImageId": row["source_image_id"],
         "createdAt": row["created_at"],
         "updatedAt": row["updated_at"],
-        "url": f"/api/media/queue/{row['id']}",
+        "url": f"{image_url_prefix}/{row['id']}",
     }
 
 
@@ -1065,6 +1065,7 @@ def get_admin_preview_state(
                 },
                 "caps": [],
                 "boxes": [],
+                "queueItems": [],
             }
 
         target_uid = int(user_row["id"])
@@ -1074,6 +1075,10 @@ def get_admin_preview_state(
         ).fetchall()
         box_rows = conn.execute(
             "SELECT * FROM boxes WHERE user_id = ? ORDER BY id ASC",
+            (target_uid,),
+        ).fetchall()
+        queue_rows = conn.execute(
+            "SELECT * FROM queue_items WHERE user_id = ? ORDER BY created_at ASC, id ASC",
             (target_uid,),
         ).fetchall()
 
@@ -1089,6 +1094,7 @@ def get_admin_preview_state(
         },
         "caps": [_serialize_cap(r, image_url_prefix="/api/admin/media/caps") for r in cap_rows],
         "boxes": [_serialize_box(r) for r in box_rows],
+        "queueItems": [_serialize_queue_item(r, image_url_prefix="/api/admin/media/queue") for r in queue_rows],
     }
 
 
@@ -1100,6 +1106,22 @@ def get_admin_cap_image(cap_id: int, admin: dict[str, Any] = Depends(require_adm
             (cap_id,),
         ).fetchone()
     return _cap_image_file_response(row)
+
+
+@app.get("/api/admin/media/queue/{item_id}")
+def get_admin_queue_image(item_id: int, admin: dict[str, Any] = Depends(require_admin)) -> FileResponse:
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT file_path, mime_type FROM queue_items WHERE id = ?",
+            (item_id,),
+        ).fetchone()
+    return _media_file_response(
+        row["file_path"] if row else None,
+        row["mime_type"] if row else None,
+        "image/jpeg",
+        "Nie znaleziono obrazu w kolejce.",
+        "Plik obrazu w kolejce nie istnieje.",
+    )
 
 
 @app.get("/api/media/caps/{cap_id}")
