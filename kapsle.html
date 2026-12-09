@@ -1392,16 +1392,11 @@
     </div>
   </header>
 
-  <!-- Krok 1: Wgrywanie zdjęć (pojedynczo lub wsadowo) i kopia zapasowa ZIP -->
+  <!-- Krok 1: Wgrywanie zdjęć (kolejka) i kopia zapasowa ZIP -->
   <div class="panel">
     <div id="authPanelRow" class="auth-bar"></div>
 
     <div class="toolbar-row">
-      <input type="file" id="imageInput" accept="image/*" style="display:none;" onchange="handleFallbackFileInput(event)" />
-      <button id="uploadBtn" disabled onclick="pickSourceImage()">
-        📷 Wybierz zdjęcie kapsli
-      </button>
-
       <input type="file" id="multiImageInput" accept="image/*" multiple style="display:none;" onchange="handleMultiFileInput(event)" />
       <button id="batchUploadBtn" disabled onclick="openBatchQueueWorkspace()">
         📚 Wybierz wiele zdjęć (kolejka)
@@ -3495,8 +3490,8 @@
     badge.innerText = "Gotowy (Silnik wizyjny załadowany)";
     badge.classList.remove('error');
     badge.classList.add('ready');
-    document.getElementById('uploadBtn').disabled = false;
-    document.getElementById('batchUploadBtn').disabled = false;
+    const batchUploadBtnEl = document.getElementById('batchUploadBtn');
+    if (batchUploadBtnEl) batchUploadBtnEl.disabled = false;
     renderCatalog();
   }
 
@@ -3648,69 +3643,8 @@
   }
 
   // ==========================================
-  // 2. WCZYTYWANIE OBRAZÓW (POJEDYNCZE ORAZ KOLEJKA WSADOWA) I WYKRYWANIE KAPSLI
+  // 2. WCZYTYWANIE OBRAZÓW (KOLEJKA WSADOWA) I WYKRYWANIE KAPSLI
   // ==========================================
-  function resetSingleQueueState() {
-    if (queueCircleSaveTimer) {
-      clearTimeout(queueCircleSaveTimer);
-      queueCircleSaveTimer = null;
-    }
-    queueCircleSavePendingItemId = null;
-    isQueueWorkspaceOpen = false;
-    activeQueueItemId = null;
-    batchQueue = [];
-    batchQueueIndex = -1;
-    const sidebar = document.getElementById('queueSidebar');
-    if (sidebar) sidebar.style.display = 'none';
-    const capsPanel = document.getElementById('queueProcessedCapsPanel');
-    if (capsPanel) capsPanel.style.display = 'none';
-    const emptyPh = document.getElementById('queueEmptyPlaceholder');
-    if (emptyPh) emptyPh.style.display = 'none';
-    const wrap = document.getElementById('editorCanvasWrapper');
-    if (wrap) wrap.style.display = 'inline-block';
-    const hint = document.getElementById('editorCanvasHint');
-    if (hint) hint.style.display = 'block';
-    updateBatchQueueUi();
-  }
-
-  async function pickSourceImage() {
-    if (typeof window.showOpenFilePicker === 'function') {
-      try {
-        const [handle] = await window.showOpenFilePicker({
-          multiple: false,
-          types: [{
-            description: 'Obrazy',
-            accept: { 'image/*': ['.png', '.jpg', '.jpeg', '.webp'] }
-          }]
-        });
-        if (!handle) return;
-        const file = await handle.getFile();
-        resetSingleQueueState();
-        activeSourceFileHandle = handle;
-        activeSourceImagePath = file.webkitRelativePath || handle.name || file.name;
-        activeSourceFileBlob = file;
-        activeSourceImageId = null;
-        await loadImageFileIntoEditor(file);
-        return;
-      } catch (err) {
-        if (err && err.name === 'AbortError') return;
-      }
-    }
-    document.getElementById('imageInput').click();
-  }
-
-  async function handleFallbackFileInput(e) {
-    const file = e.target.files[0];
-    e.target.value = '';
-    if (!file) return;
-    resetSingleQueueState();
-    activeSourceFileHandle = null;
-    activeSourceImagePath = file.webkitRelativePath || file.name;
-    activeSourceFileBlob = file;
-    activeSourceImageId = null;
-    await loadImageFileIntoEditor(file);
-  }
-
   async function pickBatchSourceImages() {
     await openBatchQueueWorkspace();
   }
@@ -3788,20 +3722,6 @@
       };
       img.src = srcUrl;
     });
-  }
-
-  async function loadImageFileIntoEditor(file) {
-    const emptyPh = document.getElementById('queueEmptyPlaceholder');
-    if (emptyPh) emptyPh.style.display = 'none';
-    const wrap = document.getElementById('editorCanvasWrapper');
-    if (wrap) wrap.style.display = 'inline-block';
-    const hint = document.getElementById('editorCanvasHint');
-    if (hint) hint.style.display = 'block';
-    await loadBitmapToCleanCanvas(file);
-    invalidatePreviewState(true);
-    updateBatchQueueUi();
-    document.getElementById('stagingArea').style.display = 'block';
-    runCapDetection();
   }
 
   function updateBatchQueueUi() {
@@ -4096,7 +4016,6 @@
     if (!activeDb || !entries || entries.length === 0) return;
 
     const batchBtn = document.getElementById('batchUploadBtn');
-    const uploadBtn = document.getElementById('uploadBtn');
     const progressEl = document.getElementById('batchProgressLabel');
     const sensitivity = getSensitivityValue();
 
@@ -4105,7 +4024,6 @@
     document.getElementById('stagingArea').style.display = 'block';
 
     if (batchBtn) batchBtn.disabled = true;
-    if (uploadBtn) uploadBtn.disabled = true;
 
     try {
       const prepared = [];
@@ -4162,7 +4080,6 @@
       alert("Nie udało się dodać zdjęć do kolejki: " + err.message);
     } finally {
       if (batchBtn) batchBtn.disabled = false;
-      if (uploadBtn) uploadBtn.disabled = false;
     }
   }
 
