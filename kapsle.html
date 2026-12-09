@@ -586,6 +586,253 @@
       border-radius: 6px;
     }
 
+    /* Przestrzeń robocza kolejki wielu zdjęć */
+    .staging-workspace {
+      display: flex;
+      gap: 16px;
+      align-items: flex-start;
+    }
+    .staging-main {
+      flex: 1 1 auto;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+    }
+    .queue-sidebar {
+      width: 205px;
+      flex: 0 0 205px;
+      max-height: 760px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border-medium);
+      border-radius: 10px;
+      padding: 10px;
+    }
+    .queue-sidebar-header {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 0.92rem;
+    }
+    .queue-sidebar-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .queue-sidebar-actions button {
+      flex: 1 1 auto;
+      padding: 6px 8px;
+      font-size: 0.85rem;
+    }
+    .queue-sidebar-footer {
+      padding-top: 8px;
+      border-top: 1px solid var(--border-subtle);
+      display: flex;
+    }
+    .queue-sidebar-footer button {
+      width: 100%;
+      padding: 6px 8px;
+      font-size: 0.84rem;
+    }
+    .queue-thumbs-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      overflow-y: auto;
+      padding-right: 2px;
+      min-height: 48px;
+    }
+    .queue-thumb-card {
+      position: relative;
+      border: 2px solid var(--border-medium);
+      border-radius: 8px;
+      background: var(--surface);
+      padding: 5px;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    .queue-thumb-card:hover {
+      border-color: var(--primary);
+    }
+    .queue-thumb-card.active {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.28);
+    }
+    .queue-thumb-media {
+      position: relative;
+      width: 100%;
+      height: 108px;
+      border-radius: 6px;
+      overflow: hidden;
+      background: #1e293b;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .queue-thumb-media img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .queue-thumb-card.processed .queue-thumb-media img {
+      opacity: 0.72;
+    }
+    .queue-thumb-check {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      background: rgba(22, 163, 74, 0.92);
+      color: #ffffff;
+      border: 2px solid #ffffff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 19px;
+      font-weight: 900;
+      line-height: 1;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+      pointer-events: none;
+    }
+    .queue-thumb-remove {
+      position: absolute;
+      top: 4px;
+      right: 4px;
+      width: 24px;
+      height: 24px;
+      min-width: 24px;
+      padding: 0;
+      border-radius: 50%;
+      border: 1px solid rgba(255, 255, 255, 0.55);
+      background: rgba(15, 23, 42, 0.78);
+      color: #ffffff;
+      font-size: 15px;
+      font-weight: 700;
+      line-height: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      z-index: 2;
+    }
+    .queue-thumb-remove:hover {
+      background: #dc2626;
+    }
+    .queue-thumb-name {
+      font-size: 0.82rem;
+      font-weight: 600;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .queue-thumb-meta {
+      font-size: 0.78rem;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      gap: 4px;
+    }
+    .queue-empty-editor {
+      border: 2px dashed var(--border-medium);
+      border-radius: 10px;
+      padding: 32px 18px;
+      text-align: center;
+      color: var(--muted);
+      background: var(--surface-alt);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+    }
+    #queueProcessedCapsPanel {
+      display: none;
+      margin-top: 14px;
+      padding: 14px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border-medium);
+      border-radius: 8px;
+    }
+    .queue-added-caps-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .queue-added-cap-card {
+      position: relative;
+      width: 116px;
+      background: var(--surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      padding: 6px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+      text-align: center;
+      cursor: pointer;
+    }
+    .queue-added-cap-card:hover {
+      border-color: var(--primary);
+    }
+    .queue-added-cap-remove {
+      position: absolute;
+      top: 4px;
+      right: 4px;
+      width: 22px;
+      height: 22px;
+      min-width: 22px;
+      padding: 0;
+      border-radius: 50%;
+      border: 1px solid rgba(255, 255, 255, 0.55);
+      background: rgba(15, 23, 42, 0.78);
+      color: #ffffff;
+      font-size: 14px;
+      font-weight: 700;
+      line-height: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      z-index: 2;
+    }
+    .queue-added-cap-remove:hover {
+      background: #dc2626;
+    }
+    .queue-added-cap-card img {
+      width: 68px;
+      height: 68px;
+      object-fit: cover;
+      border-radius: 50%;
+      border: 1px solid var(--border-medium);
+      background: #1e293b;
+    }
+    .queue-added-cap-label {
+      width: 100%;
+      font-size: 0.78rem;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .queue-added-cap-tags {
+      width: 100%;
+      font-size: 0.74rem;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
     /* Siatka katalogu */
     .grid {
       display: grid;
@@ -1006,6 +1253,27 @@
       }
       .cap-card { padding: 10px; }
       .cap-card img { width: 92px; height: 92px; margin-bottom: 8px; }
+      .staging-workspace {
+        flex-direction: column;
+        gap: 12px;
+      }
+      .queue-sidebar {
+        width: 100%;
+        flex: none;
+        max-height: none;
+      }
+      .queue-thumbs-list {
+        flex-direction: row;
+        overflow-x: auto;
+        overflow-y: hidden;
+        padding-bottom: 4px;
+      }
+      .queue-thumb-card {
+        flex: 0 0 132px;
+      }
+      .queue-thumb-media {
+        height: 82px;
+      }
     }
   </style>
 </head>
@@ -1063,7 +1331,7 @@
       </button>
 
       <input type="file" id="multiImageInput" accept="image/*" multiple style="display:none;" onchange="handleMultiFileInput(event)" />
-      <button id="batchUploadBtn" disabled onclick="pickBatchSourceImages()">
+      <button id="batchUploadBtn" disabled onclick="openBatchQueueWorkspace()">
         📚 Wybierz wiele zdjęć (kolejka)
       </button>
 
@@ -1122,32 +1390,66 @@
         🗑️ Usuń okrąg kliknięciem
       </label>
 
+      <button type="button" class="secondary" id="redetectCirclesBtn" onclick="runCapDetection()">
+        🔍 Wykryj okręgi
+      </button>
+
       <button type="button" class="secondary" id="previewTagsBtn" onclick="previewStagedCapTags()">
         🏷️ Podgląd tagów
       </button>
 
       <div style="margin-left:auto; display:flex; gap:8px; flex-wrap:wrap;">
         <button type="button" class="secondary" id="skipBatchSheetBtn" style="display:none;" onclick="skipCurrentBatchSheet()">
-          ⏭️ Pomiń
+          ⏭️ Następne zdjęcie
         </button>
-        <button class="secondary" onclick="abortBatchOrStaging()">Anuluj</button>
+        <button class="secondary" id="closeStagingBtn" onclick="abortBatchOrStaging()">Zamknij</button>
         <button class="success" id="saveCapsBtn" onclick="processAndSaveDetectedCaps()">✅ Wytnij i zapisz</button>
       </div>
     </div>
 
-    <div class="canvas-wrapper">
-      <canvas id="editorCanvas"></canvas>
-    </div>
-    <p class="hint">
-      <strong>Sterowanie edytorem:</strong> <strong>Kliknij środek i przeciągnij na zewnątrz</strong> na pustym miejscu, aby dodać nowy okrąg • <strong>Przeciągnij wnętrze</strong> okręgu, aby go przesunąć • <strong>Przeciągnij krawędź</strong> okręgu, aby zmienić jego rozmiar • <strong>Kliknij prawym przyciskiem (lub Shift+Klik)</strong>, aby usunąć okrąg.
-    </p>
+    <div class="staging-workspace">
+      <aside id="queueSidebar" class="queue-sidebar" style="display:none;">
+        <div class="queue-sidebar-header">
+          <strong>Kolejka (<span id="queueTotalCount">0</span>)</strong>
+          <div class="queue-sidebar-actions">
+            <button type="button" class="secondary" id="queueAddMoreBtn" onclick="addMoreBatchImages()">➕ Dodaj zdjęcia</button>
+          </div>
+        </div>
+        <div id="queueThumbsList" class="queue-thumbs-list"></div>
+        <div class="queue-sidebar-footer">
+          <button type="button" class="secondary" id="queueClearAllBtn" onclick="clearAllQueueItemsConfirm()">🗑️ Wyczyść kolejkę</button>
+        </div>
+      </aside>
 
-    <div id="tagPreviewPanel">
-      <div class="tag-preview-header">
-        <strong>Podgląd proponowanych tagów (przed wycięciem)</strong>
-        <span id="tagPreviewSummary" style="font-size:0.92rem; color:var(--muted);"></span>
+      <div class="staging-main">
+        <div id="queueEmptyPlaceholder" class="queue-empty-editor" style="display:none;">
+          <div>Brak zdjęć w zapisanej kolejce. Dodaj jedno lub wiele zdjęć, aby rozpocząć pracę.</div>
+          <button type="button" class="primary" onclick="addMoreBatchImages()">➕ Dodaj zdjęcia do kolejki</button>
+        </div>
+
+        <div class="canvas-wrapper" id="editorCanvasWrapper">
+          <canvas id="editorCanvas"></canvas>
+        </div>
+        <p class="hint" id="editorCanvasHint">
+          <strong>Sterowanie edytorem:</strong> <strong>Kliknij środek i przeciągnij na zewnątrz</strong> na pustym miejscu, aby dodać nowy okrąg • <strong>Przeciągnij wnętrze</strong> okręgu, aby go przesunąć • <strong>Przeciągnij krawędź</strong> okręgu, aby zmienić jego rozmiar • <strong>Kliknij prawym przyciskiem (lub Shift+Klik)</strong>, aby usunąć okrąg.
+        </p>
+
+        <div id="tagPreviewPanel">
+          <div class="tag-preview-header">
+            <strong>Podgląd proponowanych tagów (przed wycięciem)</strong>
+            <span id="tagPreviewSummary" style="font-size:0.92rem; color:var(--muted);"></span>
+          </div>
+          <div id="tagPreviewList" class="tag-preview-list"></div>
+        </div>
+
+        <div id="queueProcessedCapsPanel">
+          <div class="tag-preview-header">
+            <strong>Dodane kapsle z tego zdjęcia (<span id="queueProcessedCapsCount">0</span>)</strong>
+            <span id="queueProcessedCapsHint" style="font-size:0.88rem; color:var(--muted);">Szare przerywane okręgi na podglądzie oznaczają zapisane kapsle — możesz narysować brakujące okręgi i kliknąć „Wytnij i zapisz”.</span>
+          </div>
+          <div id="queueProcessedCapsList" class="queue-added-caps-grid"></div>
+        </div>
       </div>
-      <div id="tagPreviewList" class="tag-preview-list"></div>
     </div>
   </div>
 
@@ -1351,6 +1653,9 @@
     <div id="backupImagesList" class="backup-list"></div>
 
     <div class="modal-footer">
+      <button type="button" class="danger" id="clearUnlinkedBackupsBtn" onclick="clearUnlinkedBackupImages()" style="margin-right:auto;" disabled>
+        🗑️ Usuń bez kapsli (0)
+      </button>
       <button type="button" class="secondary" onclick="closeBackupImagesModal()">Zamknij</button>
     </div>
   </div>
@@ -1467,7 +1772,7 @@
     googleClientId: '',
     allowlistConfigured: false
   };
-  let serverStateCache = null; // { caps, boxes, sourceImages, capsById, boxesById, sourcesById, preferences }
+  let serverStateCache = null; // { caps, boxes, sourceImages, queueItems, capsById, boxesById, sourcesById, queueItemsById, preferences }
   let serverStateLoadPromise = null;
   let googleGsiLoadPromise = null;
   let googleGsiInitialized = false;
@@ -1630,6 +1935,7 @@
     const caps = Array.isArray(payload?.caps) ? payload.caps : [];
     const boxes = Array.isArray(payload?.boxes) ? payload.boxes : [];
     const sourceImages = Array.isArray(payload?.sourceImages) ? payload.sourceImages : [];
+    const queueItems = Array.isArray(payload?.queueItems) ? payload.queueItems : [];
     const preferences = {
       uiHeights: normalizeUiHeightsMap(payload?.preferences?.uiHeights)
     };
@@ -1637,10 +1943,12 @@
       caps,
       boxes,
       sourceImages,
+      queueItems,
       preferences,
       capsById: new Map(caps.map(c => [c.id, c])),
       boxesById: new Map(boxes.map(b => [b.id, b])),
-      sourcesById: new Map(sourceImages.map(s => [s.id, s]))
+      sourcesById: new Map(sourceImages.map(s => [s.id, s])),
+      queueItemsById: new Map(queueItems.map(q => [q.id, q]))
     };
     syncUiTagCloudHeightsFromActiveSource();
     return serverStateCache;
@@ -1909,6 +2217,79 @@
         });
       }
     },
+    queueItems: {
+      async toArray() {
+        const cache = await ensureServerStateLoaded(false);
+        return cache.queueItems.map(q => ({ ...q }));
+      },
+      async count() {
+        const cache = await ensureServerStateLoaded(false);
+        return cache.queueItems.length;
+      },
+      async get(id) {
+        const cache = await ensureServerStateLoaded(false);
+        const found = cache.queueItemsById.get(id);
+        return found ? { ...found } : undefined;
+      },
+      async addEntries(entries) {
+        if (!Array.isArray(entries) || entries.length === 0) return [];
+        const form = new FormData();
+        const meta = [];
+        entries.forEach((entry) => {
+          const blob = entry.file;
+          const name = entry.name || blob?.name || 'obraz.jpg';
+          const ext = getImageExtensionFromBlob(blob);
+          form.append('images', blob, name.includes('.') ? name : `${name}.${ext}`);
+          meta.push({
+            name,
+            circles: Array.isArray(entry.circles) ? entry.circles : null
+          });
+        });
+        form.append('metadata', JSON.stringify(meta));
+        const res = await serverApiFetch('/api/queue/items', { method: 'POST', body: form });
+        const data = await res.json();
+        const created = Array.isArray(data.items) ? data.items : [];
+        const cache = await ensureServerStateLoaded(false);
+        created.forEach(item => upsertCachedRecord(cache.queueItems, cache.queueItemsById, item));
+        return created;
+      },
+      async putPatch(id, patch) {
+        const res = await serverApiFetch(`/api/queue/items/${id}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(patch)
+        });
+        const updated = await res.json();
+        const cache = await ensureServerStateLoaded(false);
+        upsertCachedRecord(cache.queueItems, cache.queueItemsById, updated);
+        return updated;
+      },
+      async ensureSourceImage(id) {
+        const res = await serverApiFetch(`/api/queue/items/${id}/ensure-source`, { method: 'POST' });
+        const data = await res.json();
+        const cache = await ensureServerStateLoaded(false);
+        const src = data?.sourceImage;
+        if (src) {
+          upsertCachedRecord(cache.sourceImages, cache.sourcesById, src);
+          const qItem = cache.queueItemsById.get(id);
+          if (qItem) qItem.sourceImageId = src.id;
+          return src.id;
+        }
+        return null;
+      },
+      async delete(id) {
+        await serverApiFetch(`/api/queue/items/${id}`, { method: 'DELETE' });
+        const cache = await ensureServerStateLoaded(false);
+        cache.queueItems = cache.queueItems.filter(q => q.id !== id);
+        cache.queueItemsById.delete(id);
+      },
+      async clear() {
+        await serverApiFetch('/api/queue/items', { method: 'DELETE' });
+        const cache = await ensureServerStateLoaded(false);
+        cache.queueItems = [];
+        cache.queueItemsById.clear();
+      }
+    },
     async transaction(...args) {
       const fn = args[args.length - 1];
       if (typeof fn === 'function') {
@@ -1939,6 +2320,12 @@
           sourceImages: "++id, name, createdAt",
           boxes: "++id, name, createdAt, updatedAt"
         });
+        instance.version(4).stores({
+          caps: "++id, *tags, *colors, ocrText, sourceImageId, boxId, createdAt, updatedAt",
+          sourceImages: "++id, name, createdAt",
+          boxes: "++id, name, createdAt, updatedAt",
+          batchQueueItems: "++id, status, sourceImageId, createdAt, updatedAt"
+        });
         db = instance;
         return db;
       })();
@@ -1964,6 +2351,9 @@
     boxesAssignedTagFilters.clear();
     boxesUnassignedTagFilters.clear();
     catalogRenderLimit = CATALOG_PAGE_SIZE;
+    if (typeof closeQueueWorkspaceOnContextReset === 'function') {
+      closeQueueWorkspaceOnContextReset();
+    }
     syncUiTagCloudHeightsFromActiveSource();
   }
 
@@ -2046,6 +2436,9 @@
     const zipControls = document.getElementById('zipBackupControls');
     if (zipControls) {
       zipControls.style.display = serverAuthState.authenticated ? 'none' : '';
+    }
+    if (typeof refreshQueueSummaryBadge === 'function') {
+      refreshQueueSummaryBadge();
     }
 
     const row = document.getElementById('authPanelRow');
@@ -2478,9 +2871,15 @@
   let stagedOcrCache = new Map(); // circleGeometryKey -> { words }
   let lastPreviewItems = null;
 
-  // Kolejka wsadowa dla wielu zdjęć
-  let batchQueue = []; // { file, handle, name, circles }
+  // Kolejka wsadowa dla wielu zdjęć (trwała w DB/serwerze)
+  let batchQueue = [];
   let batchQueueIndex = -1;
+  let isQueueWorkspaceOpen = false;
+  let activeQueueItemId = null;
+  let queueThumbObjectUrlMap = new Map(); // id -> { blob, url }
+  let queueAddedCapsObjectUrls = [];
+  let queueCircleSaveTimer = null;
+  let queueCircleSavePendingItemId = null;
 
   let selectedCapIds = new Set();
   let lastSelectedCapId = null;
@@ -2523,15 +2922,182 @@
     return `${Math.round(c.x)}_${Math.round(c.y)}_${Math.round(c.r)}`;
   }
 
-  function syncCurrentCirclesToQueue() {
-    if (batchQueueIndex >= 0 && batchQueueIndex < batchQueue.length && batchQueue[batchQueueIndex]) {
-      batchQueue[batchQueueIndex].circles = currentCircles.map(c => ({
-        x: c.x,
-        y: c.y,
-        r: c.r,
-        baseR: typeof c.baseR === 'number' ? c.baseR : c.r
-      }));
+  function cloneCirclesArray(circles) {
+    if (!Array.isArray(circles)) return null;
+    return circles.map(c => ({
+      x: Number(c.x),
+      y: Number(c.y),
+      r: Math.max(MIN_CIRCLE_RADIUS, Number(c.r)),
+      baseR: typeof c.baseR === 'number' && Number.isFinite(c.baseR) ? c.baseR : Math.max(MIN_CIRCLE_RADIUS, Number(c.r))
+    }));
+  }
+
+  function getActiveQueueItem() {
+    if (!isQueueWorkspaceOpen || activeQueueItemId == null) return null;
+    return batchQueue.find(q => q.id === activeQueueItemId) || null;
+  }
+
+  function revokeQueueThumbObjectUrls(keepIds = null) {
+    for (const [id, entry] of queueThumbObjectUrlMap.entries()) {
+      if (keepIds && keepIds.has(id)) continue;
+      if (entry && entry.url) URL.revokeObjectURL(entry.url);
+      queueThumbObjectUrlMap.delete(id);
     }
+  }
+
+  function revokeQueueAddedCapsObjectUrls() {
+    queueAddedCapsObjectUrls.forEach(url => URL.revokeObjectURL(url));
+    queueAddedCapsObjectUrls = [];
+  }
+
+  function getQueueItemDisplayUrl(item) {
+    if (!item) return '';
+    if (isBlobLike(item.blob)) {
+      const cached = queueThumbObjectUrlMap.get(item.id);
+      if (cached && cached.blob === item.blob) {
+        return cached.url;
+      }
+      if (cached && cached.url) URL.revokeObjectURL(cached.url);
+      const url = URL.createObjectURL(item.blob);
+      queueThumbObjectUrlMap.set(item.id, { blob: item.blob, url });
+      return url;
+    }
+    if (item.url) {
+      return sanitizeMediaUrl(resolveAbsoluteMediaUrl(item.url));
+    }
+    return '';
+  }
+
+  async function loadQueueItemsFromStore() {
+    const activeDb = await initDatabase();
+    if (!activeDb) return [];
+    let rows = [];
+    if (activeDb.isServerAdapter && activeDb.queueItems) {
+      rows = await activeDb.queueItems.toArray();
+    } else if (activeDb.batchQueueItems) {
+      rows = await activeDb.batchQueueItems.toArray();
+    }
+    return (Array.isArray(rows) ? rows : []).map(item => ({
+      ...item,
+      circles: Array.isArray(item.circles) ? cloneCirclesArray(item.circles) : null,
+      processedCircles: Array.isArray(item.processedCircles) ? cloneCirclesArray(item.processedCircles) : [],
+      savedCapIds: Array.isArray(item.savedCapIds) ? item.savedCapIds.map(Number).filter(Number.isFinite) : [],
+      status: item.status === 'processed' ? 'processed' : 'pending'
+    })).sort((a, b) => (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0) || (Number(a.id) || 0) - (Number(b.id) || 0));
+  }
+
+  async function saveQueueItemPatch(itemId, patch) {
+    const activeDb = await initDatabase();
+    if (!activeDb || itemId == null) return null;
+    const itemIdx = batchQueue.findIndex(q => q.id === itemId);
+    const localPatch = { ...patch, updatedAt: Date.now() };
+    if (itemIdx >= 0) {
+      batchQueue[itemIdx] = { ...batchQueue[itemIdx], ...localPatch };
+    }
+
+    if (activeDb.isServerAdapter && activeDb.queueItems) {
+      const updated = await activeDb.queueItems.putPatch(itemId, patch);
+      if (updated && itemIdx >= 0) {
+        batchQueue[itemIdx] = { ...batchQueue[itemIdx], ...updated };
+      }
+      return updated;
+    }
+
+    if (activeDb.batchQueueItems) {
+      if (typeof activeDb.batchQueueItems.update === 'function') {
+        await activeDb.batchQueueItems.update(itemId, localPatch);
+      } else if (typeof activeDb.batchQueueItems.get === 'function' && typeof activeDb.batchQueueItems.put === 'function') {
+        const existing = await activeDb.batchQueueItems.get(itemId);
+        if (existing) {
+          await activeDb.batchQueueItems.put({ ...existing, ...localPatch });
+        }
+      }
+    }
+    return itemIdx >= 0 ? batchQueue[itemIdx] : null;
+  }
+
+  function scheduleSaveActiveQueueCircles(delayMs = 350) {
+    const activeItem = getActiveQueueItem();
+    if (!activeItem) return;
+    queueCircleSavePendingItemId = activeItem.id;
+    if (queueCircleSaveTimer) clearTimeout(queueCircleSaveTimer);
+    queueCircleSaveTimer = setTimeout(() => {
+      flushPendingQueueCirclesSave();
+    }, delayMs);
+  }
+
+  async function flushPendingQueueCirclesSave() {
+    if (queueCircleSaveTimer) {
+      clearTimeout(queueCircleSaveTimer);
+      queueCircleSaveTimer = null;
+    }
+    const targetId = queueCircleSavePendingItemId ?? activeQueueItemId;
+    queueCircleSavePendingItemId = null;
+    if (!isQueueWorkspaceOpen || targetId == null) return;
+    const item = batchQueue.find(q => q.id === targetId);
+    if (!item) return;
+    try {
+      await saveQueueItemPatch(item.id, {
+        circles: item.circles === null ? null : cloneCirclesArray(item.circles)
+      });
+    } catch (err) {
+      console.warn("Nie udało się zapisać okręgów kolejki:", err);
+    }
+  }
+
+  async function refreshQueueSummaryBadge() {
+    const btn = document.getElementById('batchUploadBtn');
+    if (!btn) return;
+    try {
+      const items = isQueueWorkspaceOpen ? batchQueue : await loadQueueItemsFromStore();
+      if (!items || items.length === 0) {
+        btn.textContent = '📚 Wybierz wiele zdjęć (kolejka)';
+      } else {
+        const pendingCount = items.filter(i => i.status !== 'processed').length;
+        btn.textContent = pendingCount > 0
+          ? `📚 Wybierz wiele zdjęć (kolejka: ${items.length}, do zrobienia: ${pendingCount})`
+          : `📚 Wybierz wiele zdjęć (kolejka: ${items.length} ✓)`;
+      }
+    } catch (_) {
+      btn.textContent = '📚 Wybierz wiele zdjęć (kolejka)';
+    }
+  }
+
+  function closeQueueWorkspaceOnContextReset() {
+    if (queueCircleSaveTimer) {
+      clearTimeout(queueCircleSaveTimer);
+      queueCircleSaveTimer = null;
+    }
+    queueCircleSavePendingItemId = null;
+    isQueueWorkspaceOpen = false;
+    activeQueueItemId = null;
+    batchQueue = [];
+    batchQueueIndex = -1;
+    revokeQueueThumbObjectUrls(new Set());
+    revokeQueueAddedCapsObjectUrls();
+    const sidebar = document.getElementById('queueSidebar');
+    if (sidebar) sidebar.style.display = 'none';
+    const capsPanel = document.getElementById('queueProcessedCapsPanel');
+    if (capsPanel) capsPanel.style.display = 'none';
+    const emptyPh = document.getElementById('queueEmptyPlaceholder');
+    if (emptyPh) emptyPh.style.display = 'none';
+    const staging = document.getElementById('stagingArea');
+    if (staging) staging.style.display = 'none';
+  }
+
+  function syncCurrentCirclesToQueue() {
+    if (!isQueueWorkspaceOpen) return;
+    const item = getActiveQueueItem();
+    if (!item) return;
+    item.circles = cloneCirclesArray(currentCircles);
+    const metaEl = document.querySelector(`[data-queue-meta-id="${item.id}"]`);
+    if (metaEl) {
+      const cnt = item.circles ? item.circles.length : 0;
+      metaEl.textContent = item.status === 'processed'
+        ? (cnt > 0 ? `+${cnt} nowych` : `✓ Przetworzono`)
+        : `${cnt} okr.`;
+    }
+    scheduleSaveActiveQueueCircles();
   }
 
   function invalidatePreviewState(clearOcrCache = false) {
@@ -2766,6 +3332,11 @@
     );
     await checkServerAuthAndInit();
     await initDatabase();
+    const batchUploadBtnEl = document.getElementById('batchUploadBtn');
+    if (batchUploadBtnEl) batchUploadBtnEl.disabled = false;
+    if (typeof refreshQueueSummaryBadge === 'function') {
+      await refreshQueueSummaryBadge();
+    }
     await renderCatalog();
     if (typeof cv !== 'undefined' && !cvReady) {
       initOpenCv();
@@ -2851,8 +3422,25 @@
   // 2. WCZYTYWANIE OBRAZÓW (POJEDYNCZE ORAZ KOLEJKA WSADOWA) I WYKRYWANIE KAPSLI
   // ==========================================
   function resetSingleQueueState() {
+    if (queueCircleSaveTimer) {
+      clearTimeout(queueCircleSaveTimer);
+      queueCircleSaveTimer = null;
+    }
+    queueCircleSavePendingItemId = null;
+    isQueueWorkspaceOpen = false;
+    activeQueueItemId = null;
     batchQueue = [];
     batchQueueIndex = -1;
+    const sidebar = document.getElementById('queueSidebar');
+    if (sidebar) sidebar.style.display = 'none';
+    const capsPanel = document.getElementById('queueProcessedCapsPanel');
+    if (capsPanel) capsPanel.style.display = 'none';
+    const emptyPh = document.getElementById('queueEmptyPlaceholder');
+    if (emptyPh) emptyPh.style.display = 'none';
+    const wrap = document.getElementById('editorCanvasWrapper');
+    if (wrap) wrap.style.display = 'inline-block';
+    const hint = document.getElementById('editorCanvasHint');
+    if (hint) hint.style.display = 'block';
     updateBatchQueueUi();
   }
 
@@ -2895,7 +3483,10 @@
   }
 
   async function pickBatchSourceImages() {
-    if (!cvReady) return;
+    await openBatchQueueWorkspace();
+  }
+
+  async function addMoreBatchImages() {
     if (typeof window.showOpenFilePicker === 'function') {
       try {
         const handles = await window.showOpenFilePicker({
@@ -2911,7 +3502,7 @@
           const f = await h.getFile();
           entries.push({ file: f, handle: h, name: h.name || f.name });
         }
-        await prepareAndStartBatchQueue(entries);
+        await addEntriesToPersistentQueue(entries);
         return;
       } catch (err) {
         if (err && err.name === 'AbortError') return;
@@ -2929,13 +3520,20 @@
       handle: null,
       name: f.webkitRelativePath || f.name
     }));
-    await prepareAndStartBatchQueue(entries);
+    await addEntriesToPersistentQueue(entries);
   }
 
-  function loadBitmapToCleanCanvas(fileOrBlob) {
+  function loadBitmapToCleanCanvas(source) {
     return new Promise((resolve, reject) => {
       const img = new Image();
-      const tempUrl = URL.createObjectURL(fileOrBlob);
+      const isBlob = isBlobLike(source);
+      const srcUrl = isBlob
+        ? URL.createObjectURL(source)
+        : sanitizeMediaUrl(resolveAbsoluteMediaUrl(String(source || '')));
+      if (!srcUrl) {
+        reject(new Error('Brak źródła obrazu.'));
+        return;
+      }
       img.onload = () => {
         const targetWidth = 1200;
         const scale = Math.min(1, targetWidth / img.width);
@@ -2946,18 +3544,24 @@
 
         editorCanvas.width = cleanCanvas.width;
         editorCanvas.height = cleanCanvas.height;
-        URL.revokeObjectURL(tempUrl);
+        if (isBlob) URL.revokeObjectURL(srcUrl);
         resolve();
       };
       img.onerror = (err) => {
-        URL.revokeObjectURL(tempUrl);
-        reject(err);
+        if (isBlob) URL.revokeObjectURL(srcUrl);
+        reject(err || new Error('Nie udało się wczytać obrazu.'));
       };
-      img.src = tempUrl;
+      img.src = srcUrl;
     });
   }
 
   async function loadImageFileIntoEditor(file) {
+    const emptyPh = document.getElementById('queueEmptyPlaceholder');
+    if (emptyPh) emptyPh.style.display = 'none';
+    const wrap = document.getElementById('editorCanvasWrapper');
+    if (wrap) wrap.style.display = 'inline-block';
+    const hint = document.getElementById('editorCanvasHint');
+    if (hint) hint.style.display = 'block';
     await loadBitmapToCleanCanvas(file);
     invalidatePreviewState(true);
     updateBatchQueueUi();
@@ -2968,125 +3572,443 @@
   function updateBatchQueueUi() {
     const badge = document.getElementById('batchQueueBadge');
     const skipBtn = document.getElementById('skipBatchSheetBtn');
+    const sidebar = document.getElementById('queueSidebar');
     if (!badge || !skipBtn) return;
 
-    if (batchQueue.length > 0 && batchQueueIndex >= 0 && batchQueueIndex < batchQueue.length) {
-      const item = batchQueue[batchQueueIndex];
+    if (isQueueWorkspaceOpen) {
+      if (sidebar) sidebar.style.display = 'flex';
+      const activeItem = getActiveQueueItem();
+      const idx = activeItem ? batchQueue.findIndex(q => q.id === activeItem.id) : -1;
       badge.style.display = 'inline-block';
-      badge.textContent = `Kolejka: ${batchQueueIndex + 1} / ${batchQueue.length} (${item.name})`;
-      skipBtn.style.display = 'inline-block';
+      badge.textContent = activeItem
+        ? `Kolejka: ${idx + 1} / ${batchQueue.length} (${activeItem.name})`
+        : `Kolejka: ${batchQueue.length} zdjęć`;
+      skipBtn.style.display = batchQueue.length > 1 ? 'inline-block' : 'none';
     } else {
+      if (sidebar) sidebar.style.display = 'none';
       badge.style.display = 'none';
       badge.textContent = '';
       skipBtn.style.display = 'none';
     }
   }
 
-  async function loadQueueItemIntoStaging(index) {
-    if (index < 0 || index >= batchQueue.length) {
-      batchQueue = [];
-      batchQueueIndex = -1;
-      updateBatchQueueUi();
-      closeStaging();
-      await renderCatalog();
+  async function renderQueueSidebar() {
+    const listEl = document.getElementById('queueThumbsList');
+    const countEl = document.getElementById('queueTotalCount');
+    const clearBtn = document.getElementById('queueClearAllBtn');
+    if (!listEl || !countEl) return;
+
+    countEl.textContent = String(batchQueue.length);
+    if (clearBtn) clearBtn.disabled = batchQueue.length === 0;
+
+    const keepIds = new Set(batchQueue.map(q => q.id));
+    revokeQueueThumbObjectUrls(keepIds);
+
+    if (batchQueue.length === 0) {
+      listEl.innerHTML = `<div style="font-size:0.84rem; color:var(--muted); padding:8px 4px; text-align:center;">Kolejka jest pusta</div>`;
       return;
     }
 
-    batchQueueIndex = index;
-    const item = batchQueue[index];
+    const activeDb = await initDatabase();
+    const allCaps = activeDb ? await activeDb.caps.toArray() : [];
+    const validCapIdSet = new Set(allCaps.map(c => c.id));
 
-    activeSourceFileHandle = item.handle || null;
+    listEl.innerHTML = batchQueue.map(item => {
+      const isActive = item.id === activeQueueItemId;
+      const isProcessed = item.status === 'processed';
+      const thumbUrl = getQueueItemDisplayUrl(item);
+      const pendingCirclesCount = Array.isArray(item.circles) ? item.circles.length : 0;
+      const linkedCapsCount = allCaps.filter(c =>
+        (item.savedCapIds && item.savedCapIds.includes(c.id)) ||
+        (item.sourceImageId != null && c.sourceImageId === item.sourceImageId)
+      ).length || (item.savedCapIds || []).filter(id => validCapIdSet.has(id)).length;
+
+      const metaLeft = isProcessed
+        ? (pendingCirclesCount > 0 ? `+${pendingCirclesCount} nowych` : '✓ Przetworzono')
+        : (item.circles === null ? 'Do wykrycia' : `${pendingCirclesCount} okr.`);
+      const metaRight = linkedCapsCount > 0 ? `${linkedCapsCount} kapsli` : '';
+
+      return `
+        <div class="queue-thumb-card ${isActive ? 'active' : ''} ${isProcessed ? 'processed' : ''}" data-queue-id="${item.id}" onclick="selectQueueItemById(${item.id})">
+          <div class="queue-thumb-media">
+            ${thumbUrl ? `<img src="${escapeHtml(thumbUrl)}" alt="${escapeHtml(item.name)}" />` : ''}
+            ${isProcessed ? `<span class="queue-thumb-check" title="Zdjęcie przetworzone">✓</span>` : ''}
+            <button type="button" class="queue-thumb-remove" title="Usuń z kolejki (zapisane kapsle pozostaną w katalogu)" onclick="event.stopPropagation(); removeQueueItemById(${item.id});">×</button>
+          </div>
+          <div class="queue-thumb-name" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</div>
+          <div class="queue-thumb-meta">
+            <span data-queue-meta-id="${item.id}">${escapeHtml(metaLeft)}</span>
+            <span>${escapeHtml(metaRight)}</span>
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  async function renderQueueProcessedCapsPanel() {
+    const panel = document.getElementById('queueProcessedCapsPanel');
+    const listEl = document.getElementById('queueProcessedCapsList');
+    const countEl = document.getElementById('queueProcessedCapsCount');
+    if (!panel || !listEl || !countEl) return;
+
+    revokeQueueAddedCapsObjectUrls();
+
+    const activeItem = getActiveQueueItem();
+    if (!isQueueWorkspaceOpen || !activeItem) {
+      panel.style.display = 'none';
+      listEl.innerHTML = '';
+      countEl.textContent = '0';
+      return;
+    }
+
+    const activeDb = await initDatabase();
+    if (!activeDb) {
+      panel.style.display = 'none';
+      return;
+    }
+
+    const allCaps = await activeDb.caps.toArray();
+    const savedIdSet = new Set(activeItem.savedCapIds || []);
+    const matchedCaps = allCaps.filter(c =>
+      savedIdSet.has(c.id) || (activeItem.sourceImageId != null && c.sourceImageId === activeItem.sourceImageId)
+    );
+
+    if (matchedCaps.length === 0) {
+      panel.style.display = 'none';
+      listEl.innerHTML = '';
+      countEl.textContent = '0';
+      return;
+    }
+
+    panel.style.display = 'block';
+    countEl.textContent = String(matchedCaps.length);
+    listEl.innerHTML = matchedCaps.map(cap => {
+      let src = '';
+      if (isBlobLike(cap.imageBlob)) {
+        src = URL.createObjectURL(cap.imageBlob);
+        queueAddedCapsObjectUrls.push(src);
+      } else if (cap.imageUrl) {
+        src = sanitizeMediaUrl(resolveAbsoluteMediaUrl(cap.imageUrl));
+      }
+      const label = cap.ocrText ? cap.ocrText : `#${cap.id}`;
+      const tagsText = Array.isArray(cap.tags) && cap.tags.length > 0 ? cap.tags.join(', ') : (Array.isArray(cap.colors) ? cap.colors.join(', ') : '');
+      return `
+        <div class="queue-added-cap-card" data-added-cap-id="${cap.id}" onclick="openCapModal(${cap.id})" title="Kliknij, aby otworzyć szczegóły kapsla #${cap.id}">
+          <button type="button" class="queue-added-cap-remove" aria-label="Usuń kapsel #${cap.id}" title="Usuń kapsel z katalogu" onclick="event.stopPropagation(); removeCapFromProcessedQueueItem(${cap.id});">×</button>
+          ${src ? `<img src="${escapeHtml(src)}" alt="${escapeHtml(label)}" />` : ''}
+          <div class="queue-added-cap-label">${escapeHtml(label)}</div>
+          <div class="queue-added-cap-tags">${escapeHtml(tagsText || 'Brak tagów')}</div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  async function removeCapFromProcessedQueueItem(capId) {
+    const numericId = Number(capId);
+    if (!Number.isFinite(numericId)) return;
+    const activeDb = await initDatabase();
+    if (!activeDb) return;
+
+    const btn = document.querySelector(`.queue-added-cap-card[data-added-cap-id="${numericId}"] .queue-added-cap-remove`);
+    if (btn) btn.disabled = true;
+
+    try {
+      await activeDb.caps.bulkDelete([numericId]);
+      selectedCapIds.delete(numericId);
+      if (lastSelectedCapId === numericId) lastSelectedCapId = null;
+      if (editingModalCapId === numericId && typeof closeCapModal === 'function') {
+        closeCapModal();
+      }
+
+      const activeItem = getActiveQueueItem();
+      if (activeItem) {
+        const oldSavedIds = Array.isArray(activeItem.savedCapIds) ? [...activeItem.savedCapIds] : [];
+        let nextProcessedCircles = Array.isArray(activeItem.processedCircles)
+          ? cloneCirclesArray(activeItem.processedCircles)
+          : [];
+        const removedIdx = oldSavedIds.indexOf(numericId);
+        if (removedIdx >= 0 && nextProcessedCircles.length === oldSavedIds.length) {
+          nextProcessedCircles.splice(removedIdx, 1);
+        }
+        const nextSavedCapIds = oldSavedIds.filter(id => id !== numericId);
+
+        const remainingCaps = await activeDb.caps.toArray();
+        const savedIdSet = new Set(nextSavedCapIds);
+        const remainingForItem = remainingCaps.filter(c =>
+          savedIdSet.has(c.id) || (activeItem.sourceImageId != null && c.sourceImageId === activeItem.sourceImageId)
+        );
+        const nextStatus = remainingForItem.length > 0 ? 'processed' : 'pending';
+
+        await saveQueueItemPatch(activeItem.id, {
+          status: nextStatus,
+          savedCapIds: nextSavedCapIds,
+          processedCircles: nextProcessedCircles
+        });
+
+        const progressEl = document.getElementById('batchProgressLabel');
+        if (progressEl) {
+          progressEl.textContent = `🗑️ Usunięto kapsel #${numericId} z zdjęcia „${activeItem.name}”.`;
+        }
+      }
+
+      drawEditorCanvas();
+      await renderQueueSidebar();
+      await renderCatalog();
+      await refreshQueueSummaryBadge();
+    } catch (err) {
+      console.error("Błąd usuwania kapsla z kolejki:", err);
+      alert("Nie udało się usunąć kapsla: " + err.message);
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function selectQueueItemById(itemId) {
+    await flushPendingQueueCirclesSave();
+    const idx = batchQueue.findIndex(q => q.id === itemId);
+    if (idx < 0) {
+      activeQueueItemId = null;
+      batchQueueIndex = -1;
+      const emptyPh = document.getElementById('queueEmptyPlaceholder');
+      const wrap = document.getElementById('editorCanvasWrapper');
+      const hint = document.getElementById('editorCanvasHint');
+      if (emptyPh) emptyPh.style.display = 'flex';
+      if (wrap) wrap.style.display = 'none';
+      if (hint) hint.style.display = 'none';
+      currentCircles = [];
+      invalidatePreviewState(true);
+      await renderQueueSidebar();
+      await renderQueueProcessedCapsPanel();
+      updateBatchQueueUi();
+      return;
+    }
+
+    activeQueueItemId = itemId;
+    batchQueueIndex = idx;
+    const item = batchQueue[idx];
+
+    const emptyPh = document.getElementById('queueEmptyPlaceholder');
+    const wrap = document.getElementById('editorCanvasWrapper');
+    const hint = document.getElementById('editorCanvasHint');
+    if (emptyPh) emptyPh.style.display = 'none';
+    if (wrap) wrap.style.display = 'inline-block';
+    if (hint) hint.style.display = 'block';
+
+    activeSourceFileHandle = null;
     activeSourceImagePath = item.name || '';
-    activeSourceFileBlob = item.file || null;
-    activeSourceImageId = null;
+    activeSourceFileBlob = isBlobLike(item.blob) ? item.blob : null;
+    activeSourceImageId = item.sourceImageId ?? null;
 
-    await loadBitmapToCleanCanvas(item.file);
+    document.getElementById('stagingArea').style.display = 'block';
+    updateBatchQueueUi();
+    await renderQueueSidebar();
+
+    await loadBitmapToCleanCanvas(item.blob || item.url);
+
     const scaleFactor = getCircleScaleFactor();
-    currentCircles = Array.isArray(item.circles)
-      ? item.circles.map(c => {
-          const baseR = typeof c.baseR === 'number' ? c.baseR : c.r;
-          return { x: c.x, y: c.y, baseR, r: Math.max(MIN_CIRCLE_RADIUS, baseR * scaleFactor) };
-        })
-      : [];
+    if (item.circles === null && item.status !== 'processed' && cvReady) {
+      currentCircles = detectCirclesFromCanvas(cleanCanvas, getSensitivityValue());
+      item.circles = cloneCirclesArray(currentCircles);
+      await saveQueueItemPatch(item.id, { circles: item.circles });
+    } else if (Array.isArray(item.circles)) {
+      currentCircles = item.circles.map(c => {
+        const baseR = typeof c.baseR === 'number' ? c.baseR : c.r;
+        return { x: c.x, y: c.y, baseR, r: Math.max(MIN_CIRCLE_RADIUS, baseR * scaleFactor) };
+      });
+    } else {
+      currentCircles = [];
+    }
 
     dragMode = null;
     activeCircleIdx = -1;
     invalidatePreviewState(true);
-    updateBatchQueueUi();
-
-    document.getElementById('stagingArea').style.display = 'block';
     drawEditorCanvas();
+    await renderQueueSidebar();
+    await renderQueueProcessedCapsPanel();
   }
 
-  async function prepareAndStartBatchQueue(entries) {
+  async function openBatchQueueWorkspace() {
+    await flushPendingQueueCirclesSave();
     const activeDb = await initDatabase();
-    if (!activeDb || !cvReady || entries.length === 0) return;
+    if (!activeDb) return;
+
+    isQueueWorkspaceOpen = true;
+    batchQueue = await loadQueueItemsFromStore();
+    document.getElementById('stagingArea').style.display = 'block';
+
+    if (batchQueue.length === 0) {
+      await selectQueueItemById(null);
+    } else {
+      const currentStillExists = activeQueueItemId != null && batchQueue.some(q => q.id === activeQueueItemId);
+      const target = currentStillExists
+        ? batchQueue.find(q => q.id === activeQueueItemId)
+        : (batchQueue.find(q => q.status !== 'processed') || batchQueue[0]);
+      await selectQueueItemById(target.id);
+    }
+    await refreshQueueSummaryBadge();
+  }
+
+  async function addEntriesToPersistentQueue(entries) {
+    const activeDb = await initDatabase();
+    if (!activeDb || !entries || entries.length === 0) return;
 
     const batchBtn = document.getElementById('batchUploadBtn');
     const uploadBtn = document.getElementById('uploadBtn');
     const progressEl = document.getElementById('batchProgressLabel');
     const sensitivity = getSensitivityValue();
 
-    batchBtn.disabled = true;
-    uploadBtn.disabled = true;
-    batchQueue = [];
-    batchQueueIndex = -1;
+    await flushPendingQueueCirclesSave();
+    isQueueWorkspaceOpen = true;
+    document.getElementById('stagingArea').style.display = 'block';
+
+    if (batchBtn) batchBtn.disabled = true;
+    if (uploadBtn) uploadBtn.disabled = true;
 
     try {
+      const prepared = [];
       for (let i = 0; i < entries.length; i++) {
-        const { file, handle, name } = entries[i];
-        progressEl.textContent = `⏳ Wykrywanie kapsli: ${i + 1} / ${entries.length} (${name})...`;
-
-        await loadBitmapToCleanCanvas(file);
-        const circles = detectCirclesFromCanvas(cleanCanvas, sensitivity);
-        batchQueue.push({ file, handle, name, circles });
-
+        const { file, name } = entries[i];
+        progressEl.textContent = `⏳ Przygotowywanie zdjęcia: ${i + 1} / ${entries.length} (${name})...`;
+        let circles = null;
+        if (cvReady) {
+          await loadBitmapToCleanCanvas(file);
+          circles = detectCirclesFromCanvas(cleanCanvas, sensitivity);
+        }
+        prepared.push({ file, name, circles });
         await new Promise(resolve => setTimeout(resolve, 0));
       }
 
-      progressEl.textContent = `✅ Wczytano ${batchQueue.length} zdjęć do kolejki. Weryfikuj po jednym.`;
-      await loadQueueItemIntoStaging(0);
+      let createdItems = [];
+      if (activeDb.isServerAdapter && activeDb.queueItems) {
+        progressEl.textContent = `☁️ Wysyłanie ${prepared.length} zdjęć do zapisanej kolejki...`;
+        createdItems = await activeDb.queueItems.addEntries(prepared);
+      } else if (activeDb.batchQueueItems) {
+        const now = Date.now();
+        const records = prepared.map((p, idx) => ({
+          name: p.name || `obraz-${idx + 1}.jpg`,
+          mimeType: p.file?.type || 'image/jpeg',
+          size: p.file?.size || 0,
+          blob: p.file,
+          status: 'pending',
+          circles: p.circles ? cloneCirclesArray(p.circles) : null,
+          processedCircles: [],
+          savedCapIds: [],
+          sourceImageId: null,
+          createdAt: now + idx,
+          updatedAt: now + idx
+        }));
+        const ids = await activeDb.batchQueueItems.bulkAdd(records, { allKeys: true });
+        createdItems = records.map((rec, i) => ({
+          ...rec,
+          id: Array.isArray(ids) ? ids[i] : rec.id
+        }));
+      }
+
+      batchQueue = await loadQueueItemsFromStore();
+      const firstNew = createdItems[0] || batchQueue[batchQueue.length - 1];
+      progressEl.textContent = `✅ Dodano ${createdItems.length} zdjęć do zapisanej kolejki.`;
+      if (firstNew && firstNew.id != null) {
+        await selectQueueItemById(firstNew.id);
+      } else {
+        await selectQueueItemById(null);
+      }
+      await refreshQueueSummaryBadge();
     } catch (err) {
-      console.error("Błąd przygotowania kolejki:", err);
+      console.error("Błąd dodawania do kolejki:", err);
       progressEl.textContent = `❌ Błąd: ${err.message}`;
-      alert("Błąd przygotowania kolejki: " + err.message);
+      alert("Nie udało się dodać zdjęć do kolejki: " + err.message);
     } finally {
-      batchBtn.disabled = false;
-      uploadBtn.disabled = false;
+      if (batchBtn) batchBtn.disabled = false;
+      if (uploadBtn) uploadBtn.disabled = false;
     }
   }
 
-  async function advanceOrFinishBatchQueue() {
-    const hasQueue = batchQueue.length > 0 && batchQueueIndex >= 0;
-    if (hasQueue && batchQueueIndex + 1 < batchQueue.length) {
-      await renderCatalog();
-      await loadQueueItemIntoStaging(batchQueueIndex + 1);
-    } else {
-      batchQueue = [];
-      batchQueueIndex = -1;
-      updateBatchQueueUi();
-      closeStaging();
-      document.getElementById('batchProgressLabel').textContent = '✅ Zakończono przetwarzanie wszystkich zdjęć w kolejce.';
-      await renderCatalog();
+  async function removeQueueItemById(itemId) {
+    const activeDb = await initDatabase();
+    if (!activeDb) return;
+    if (queueCircleSaveTimer && queueCircleSavePendingItemId === itemId) {
+      clearTimeout(queueCircleSaveTimer);
+      queueCircleSaveTimer = null;
+      queueCircleSavePendingItemId = null;
     }
+
+    const oldIdx = batchQueue.findIndex(q => q.id === itemId);
+    const wasActive = activeQueueItemId === itemId;
+
+    try {
+      if (activeDb.isServerAdapter && activeDb.queueItems) {
+        await activeDb.queueItems.delete(itemId);
+      } else if (activeDb.batchQueueItems) {
+        await activeDb.batchQueueItems.delete(itemId);
+      }
+    } catch (err) {
+      alert("Nie udało się usunąć zdjęcia z kolejki: " + err.message);
+      return;
+    }
+
+    batchQueue = await loadQueueItemsFromStore();
+    if (wasActive) {
+      activeQueueItemId = null;
+      if (batchQueue.length > 0) {
+        const fallback = batchQueue[Math.min(Math.max(0, oldIdx), batchQueue.length - 1)];
+        await selectQueueItemById(fallback.id);
+      } else {
+        await selectQueueItemById(null);
+      }
+    } else {
+      await renderQueueSidebar();
+      updateBatchQueueUi();
+    }
+    await refreshQueueSummaryBadge();
+  }
+
+  async function clearAllQueueItemsConfirm() {
+    if (batchQueue.length === 0) return;
+    if (!confirm(`Usunąć wszystkie (${batchQueue.length}) zdjęcia z kolejki? Zapisane już kapsle pozostaną w katalogu.`)) {
+      return;
+    }
+    const activeDb = await initDatabase();
+    if (!activeDb) return;
+    if (queueCircleSaveTimer) {
+      clearTimeout(queueCircleSaveTimer);
+      queueCircleSaveTimer = null;
+    }
+    queueCircleSavePendingItemId = null;
+    if (activeDb.isServerAdapter && activeDb.queueItems) {
+      await activeDb.queueItems.clear();
+    } else if (activeDb.batchQueueItems) {
+      await activeDb.batchQueueItems.clear();
+    }
+    batchQueue = [];
+    activeQueueItemId = null;
+    batchQueueIndex = -1;
+    await selectQueueItemById(null);
+    await refreshQueueSummaryBadge();
+    document.getElementById('batchProgressLabel').textContent = '🗑️ Wyczyszczono listę kolejki.';
   }
 
   async function skipCurrentBatchSheet() {
-    if (batchQueue.length > 0 && batchQueueIndex >= 0) {
-      await advanceOrFinishBatchQueue();
+    if (isQueueWorkspaceOpen && batchQueue.length > 0) {
+      const idx = batchQueue.findIndex(q => q.id === activeQueueItemId);
+      const nextIdx = idx >= 0 ? (idx + 1) % batchQueue.length : 0;
+      await selectQueueItemById(batchQueue[nextIdx].id);
     } else {
       closeStaging();
     }
   }
 
-  function abortBatchOrStaging() {
-    const hadQueue = batchQueue.length > 0;
+  async function abortBatchOrStaging() {
+    await flushPendingQueueCirclesSave();
+    const hadQueue = isQueueWorkspaceOpen;
+    const savedCount = batchQueue.length;
+    isQueueWorkspaceOpen = false;
+    activeQueueItemId = null;
     batchQueue = [];
     batchQueueIndex = -1;
     updateBatchQueueUi();
     closeStaging();
-    if (hadQueue) {
-      document.getElementById('batchProgressLabel').textContent = '⏹️ Przerwano kolejkę — zapisane wcześniej kapsle zachowano.';
+    await refreshQueueSummaryBadge();
+    if (hadQueue && savedCount > 0) {
+      document.getElementById('batchProgressLabel').textContent = `💾 Kolejka zapisana (${savedCount} zdjęć) — możesz do niej wrócić w dowolnym momencie.`;
     }
   }
 
@@ -3094,8 +4016,30 @@
     const activeDb = await initDatabase();
     if (!activeDb) return null;
     const shouldBackup = document.getElementById('backupSourceImagesCheckbox').checked;
-    if (!shouldBackup || !(activeSourceFileBlob instanceof Blob)) {
-      return null;
+    if (!shouldBackup) {
+      return activeSourceImageId ?? null;
+    }
+
+    const activeQueueItem = getActiveQueueItem();
+    if (activeQueueItem) {
+      if (activeQueueItem.sourceImageId != null) {
+        const existing = await activeDb.sourceImages.get(activeQueueItem.sourceImageId);
+        if (existing) {
+          activeSourceImageId = activeQueueItem.sourceImageId;
+          return activeQueueItem.sourceImageId;
+        }
+      }
+      if (activeDb.isServerAdapter && activeDb.queueItems) {
+        const srcId = await activeDb.queueItems.ensureSourceImage(activeQueueItem.id);
+        activeSourceImageId = srcId;
+        activeQueueItem.sourceImageId = srcId;
+        await updateBackupCountBadge();
+        return srcId;
+      }
+    }
+
+    if (!(activeSourceFileBlob instanceof Blob)) {
+      return activeSourceImageId ?? null;
     }
     if (activeSourceImageId != null) {
       const existing = await activeDb.sourceImages.get(activeSourceImageId);
@@ -3109,6 +4053,9 @@
       createdAt: Date.now()
     });
     activeSourceImageId = id;
+    if (activeQueueItem) {
+      await saveQueueItemPatch(activeQueueItem.id, { sourceImageId: id });
+    }
     await updateBackupCountBadge();
     return id;
   }
@@ -3116,7 +4063,7 @@
   function onSensitivityChange() {
     document.getElementById('sensitivityVal').innerText = document.getElementById('sensitivitySlider').value;
     invalidatePreviewState(true);
-    runCapDetection();
+    runCapDetection(true);
   }
 
   function onCircleScaleChange() {
@@ -3211,9 +4158,23 @@
     return circles;
   }
 
-  function runCapDetection() {
-    if (!cvReady) return;
-    currentCircles = detectCirclesFromCanvas(cleanCanvas, getSensitivityValue());
+  function runCapDetection(silentIfNotReady = false) {
+    if (!cvReady) {
+      if (!silentIfNotReady) {
+        alert("Silnik OpenCV nie jest jeszcze gotowy. Poczekaj chwilę lub dodaj okręgi ręcznie na zdjęciu.");
+      }
+      return;
+    }
+    if (!cleanCanvas.width || !cleanCanvas.height) return;
+    let detected = detectCirclesFromCanvas(cleanCanvas, getSensitivityValue());
+    const activeItem = getActiveQueueItem();
+    if (activeItem && Array.isArray(activeItem.processedCircles) && activeItem.processedCircles.length > 0) {
+      detected = detected.filter(c => !activeItem.processedCircles.some(pc =>
+        Math.hypot(c.x - pc.x, c.y - pc.y) < Math.max(14, (pc.r || 20) * 0.5)
+      ));
+    }
+    currentCircles = detected;
+    invalidatePreviewState(true);
     syncCurrentCirclesToQueue();
     drawEditorCanvas();
   }
@@ -3224,6 +4185,26 @@
   function drawEditorCanvas() {
     editorCtx.clearRect(0, 0, editorCanvas.width, editorCanvas.height);
     editorCtx.drawImage(cleanCanvas, 0, 0);
+
+    const activeItem = getActiveQueueItem();
+    if (activeItem && Array.isArray(activeItem.processedCircles) && activeItem.processedCircles.length > 0) {
+      editorCtx.save();
+      editorCtx.setLineDash([6, 4]);
+      activeItem.processedCircles.forEach((pc) => {
+        editorCtx.beginPath();
+        editorCtx.arc(pc.x, pc.y, pc.r, 0, Math.PI * 2);
+        editorCtx.lineWidth = 2;
+        editorCtx.strokeStyle = 'rgba(148, 163, 184, 0.85)';
+        editorCtx.stroke();
+        editorCtx.fillStyle = 'rgba(148, 163, 184, 0.14)';
+        editorCtx.fill();
+
+        editorCtx.fillStyle = 'rgba(226, 232, 240, 0.9)';
+        editorCtx.font = 'bold 12px sans-serif';
+        editorCtx.fillText('✓', pc.x - 5, pc.y + 4);
+      });
+      editorCtx.restore();
+    }
 
     currentCircles.forEach((c, idx) => {
       const isActive = idx === activeCircleIdx;
@@ -3376,10 +4357,22 @@
   });
 
   function closeStaging() {
+    if (queueCircleSaveTimer) {
+      clearTimeout(queueCircleSaveTimer);
+      queueCircleSaveTimer = null;
+    }
+    queueCircleSavePendingItemId = null;
     dragMode = null;
     activeCircleIdx = -1;
     const deleteModeEl = document.getElementById('canvasDeleteModeCheckbox');
     if (deleteModeEl) deleteModeEl.checked = false;
+    const sidebar = document.getElementById('queueSidebar');
+    if (sidebar) sidebar.style.display = 'none';
+    const capsPanel = document.getElementById('queueProcessedCapsPanel');
+    if (capsPanel) capsPanel.style.display = 'none';
+    const emptyPh = document.getElementById('queueEmptyPlaceholder');
+    if (emptyPh) emptyPh.style.display = 'none';
+    revokeQueueAddedCapsObjectUrls();
     document.getElementById('stagingArea').style.display = 'none';
     currentCircles = [];
     invalidatePreviewState(true);
@@ -3395,7 +4388,11 @@
       return;
     }
     if (currentCircles.length === 0) {
-      await advanceOrFinishBatchQueue();
+      if (isQueueWorkspaceOpen) {
+        alert("Brak nowych okręgów do wycięcia. Narysuj okręgi na zdjęciu, kliknij „Wykryj okręgi” lub przejdź do następnego zdjęcia.");
+      } else {
+        closeStaging();
+      }
       return;
     }
 
@@ -3492,11 +4489,55 @@
         updatedAt: now
       }));
 
+      let createdCapIds = [];
       if (newCapRecords.length > 0) {
-        await activeDb.caps.bulkAdd(newCapRecords);
+        const addedKeys = await activeDb.caps.bulkAdd(newCapRecords, { allKeys: true });
+        createdCapIds = Array.isArray(addedKeys)
+          ? addedKeys.map(Number).filter(Number.isFinite)
+          : [];
       }
 
-      await advanceOrFinishBatchQueue();
+      const activeQueueItem = getActiveQueueItem();
+      if (isQueueWorkspaceOpen && activeQueueItem) {
+        const wasAlreadyProcessed = activeQueueItem.status === 'processed';
+        if (queueCircleSaveTimer) {
+          clearTimeout(queueCircleSaveTimer);
+          queueCircleSaveTimer = null;
+        }
+        queueCircleSavePendingItemId = null;
+        const mergedProcessed = [
+          ...(activeQueueItem.processedCircles || []),
+          ...(cloneCirclesArray(currentCircles) || [])
+        ];
+        const mergedCapIds = Array.from(new Set([
+          ...(activeQueueItem.savedCapIds || []),
+          ...createdCapIds
+        ]));
+        await saveQueueItemPatch(activeQueueItem.id, {
+          status: 'processed',
+          circles: [],
+          processedCircles: mergedProcessed,
+          savedCapIds: mergedCapIds,
+          sourceImageId: savedSourceImageId ?? activeQueueItem.sourceImageId ?? null
+        });
+
+        await renderCatalog();
+        await refreshQueueSummaryBadge();
+
+        const nextPending = batchQueue.find(q => q.id !== activeQueueItem.id && q.status !== 'processed');
+        if (nextPending && !wasAlreadyProcessed) {
+          document.getElementById('batchProgressLabel').textContent =
+            `✅ Zapisano ${createdCapIds.length} kapsli z „${activeQueueItem.name}”. Przechodzę do kolejnego zdjęcia: ${nextPending.name}.`;
+          await selectQueueItemById(nextPending.id);
+        } else {
+          document.getElementById('batchProgressLabel').textContent =
+            `✅ Zapisano ${createdCapIds.length} kapsli z „${activeQueueItem.name}”.`;
+          await selectQueueItemById(activeQueueItem.id);
+        }
+      } else {
+        closeStaging();
+        await renderCatalog();
+      }
     } catch (err) {
       console.error("Błąd zapisu kapsli:", err);
       alert("Nie udało się zapisać kapsli: " + err.message);
@@ -4068,6 +5109,9 @@
     if (!options.skipBoxesSync && boxesWindowRef && !boxesWindowRef.closed) {
       await renderBoxesWindow();
     }
+    if (typeof isQueueWorkspaceOpen !== 'undefined' && isQueueWorkspaceOpen && typeof renderQueueProcessedCapsPanel === 'function') {
+      await renderQueueProcessedCapsPanel();
+    }
   }
 
   // ==========================================
@@ -4329,6 +5373,19 @@
     const listEl = document.getElementById('backupImagesList');
     const backups = await activeDb.sourceImages.toArray();
     const allCaps = await activeDb.caps.toArray();
+    const linkedCapsCountBySourceId = new Map();
+    allCaps.forEach(c => {
+      if (c.sourceImageId != null) {
+        linkedCapsCountBySourceId.set(c.sourceImageId, (linkedCapsCountBySourceId.get(c.sourceImageId) || 0) + 1);
+      }
+    });
+
+    const unlinkedCount = backups.filter(item => (linkedCapsCountBySourceId.get(item.id) || 0) === 0).length;
+    const clearBtn = document.getElementById('clearUnlinkedBackupsBtn');
+    if (clearBtn) {
+      clearBtn.textContent = `🗑️ Usuń bez kapsli (${unlinkedCount})`;
+      clearBtn.disabled = unlinkedCount === 0;
+    }
 
     backups.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
 
@@ -4340,7 +5397,7 @@
     listEl.innerHTML = '';
     backups.forEach(item => {
       const safeItemId = Number(item.id);
-      const linkedCapsCount = allCaps.filter(c => c.sourceImageId === item.id).length;
+      const linkedCapsCount = linkedCapsCountBySourceId.get(item.id) || 0;
       const thumbUrl = isBlobLike(item.blob)
         ? URL.createObjectURL(item.blob)
         : (item.url ? sanitizeMediaUrl(resolveAbsoluteMediaUrl(item.url)) : '');
@@ -4420,6 +5477,67 @@
 
     await updateBackupCountBadge();
     await renderBackupImagesList();
+  }
+
+  async function clearUnlinkedBackupImages() {
+    const activeDb = await initDatabase();
+    if (!activeDb) return;
+
+    const clearBtn = document.getElementById('clearUnlinkedBackupsBtn');
+    if (clearBtn) clearBtn.disabled = true;
+
+    try {
+      const [backups, allCaps] = await Promise.all([
+        activeDb.sourceImages.toArray(),
+        activeDb.caps.toArray()
+      ]);
+      const linkedIds = new Set(allCaps.map(c => c.sourceImageId).filter(id => id != null));
+      const unlinked = backups.filter(item => !linkedIds.has(item.id));
+      if (unlinked.length === 0) {
+        await renderBackupImagesList();
+        return;
+      }
+
+      if (!confirm(`Usunąć ${unlinked.length} kopii obrazów, które nie mają przypisanych żadnych kapsli?`)) {
+        return;
+      }
+
+      const unlinkedIds = unlinked.map(item => item.id);
+      const unlinkedIdSet = new Set(unlinkedIds);
+
+      if (clearBtn) clearBtn.textContent = `⏳ Usuwanie (${unlinkedIds.length})...`;
+
+      if (activeDb.isServerAdapter) {
+        for (const id of unlinkedIds) {
+          await activeDb.sourceImages.delete(id);
+        }
+      } else if (typeof activeDb.sourceImages.bulkDelete === 'function') {
+        await activeDb.sourceImages.bulkDelete(unlinkedIds);
+      } else {
+        for (const id of unlinkedIds) {
+          await activeDb.sourceImages.delete(id);
+        }
+      }
+
+      if (activeSourceImageId != null && unlinkedIdSet.has(activeSourceImageId)) {
+        activeSourceImageId = null;
+      }
+
+      if (Array.isArray(batchQueue)) {
+        for (const qItem of batchQueue) {
+          if (qItem && qItem.sourceImageId != null && unlinkedIdSet.has(qItem.sourceImageId)) {
+            await saveQueueItemPatch(qItem.id, { sourceImageId: null });
+          }
+        }
+      }
+
+      await updateBackupCountBadge();
+    } catch (err) {
+      console.error("Błąd usuwania niepowiązanych kopii obrazów:", err);
+      alert("Nie udało się usunąć niepowiązanych kopii obrazów: " + err.message);
+    } finally {
+      await renderBackupImagesList();
+    }
   }
 
   function renderModalTags() {

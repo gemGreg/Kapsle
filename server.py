@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import io
 import json
+import math
 import os
 import secrets
 import sqlite3
@@ -275,6 +276,23 @@ def init_db() -> None:
                 prefs_json TEXT NOT NULL DEFAULT '{}',
                 updated_at INTEGER NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS queue_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                name TEXT NOT NULL,
+                mime_type TEXT NOT NULL,
+                size INTEGER NOT NULL,
+                file_path TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                circles_json TEXT,
+                processed_circles_json TEXT NOT NULL DEFAULT '[]',
+                saved_cap_ids_json TEXT NOT NULL DEFAULT '[]',
+                source_image_id INTEGER REFERENCES source_images(id) ON DELETE SET NULL,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_queue_items_user ON queue_items(user_id, id);
             """
         )
 
@@ -439,6 +457,26 @@ def _serialize_source_image(row: sqlite3.Row) -> dict[str, Any]:
         "size": row["size"],
         "createdAt": row["created_at"],
         "url": f"/api/media/sources/{row['id']}",
+    }
+
+
+def _serialize_queue_item(row: sqlite3.Row) -> dict[str, Any]:
+    circles = json.loads(row["circles_json"]) if row["circles_json"] is not None else None
+    processed_circles = json.loads(row["processed_circles_json"] or "[]")
+    saved_cap_ids = json.loads(row["saved_cap_ids_json"] or "[]")
+    return {
+        "id": int(row["id"]),
+        "name": row["name"] or "",
+        "mimeType": row["mime_type"] or "image/jpeg",
+        "size": int(row["size"] or 0),
+        "status": "processed" if row["status"] == "processed" else "pending",
+        "circles": circles,
+        "processedCircles": processed_circles if isinstance(processed_circles, list) else [],
+        "savedCapIds": saved_cap_ids if isinstance(saved_cap_ids, list) else [],
+        "sourceImageId": row["source_image_id"],
+        "createdAt": row["created_at"],
+        "updatedAt": row["updated_at"],
+        "url": f"/api/media/queue/{row['id']}",
     }
 
 
@@ -736,6 +774,43 @@ class UserPreferencesPayload(BaseModel):
     uiHeights: dict[str, int | float | None] = {}
 
 
+def _sanitize_queue_circles(raw: Any) -> list[dict[str, float]] | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, list):
+        return []
+    cleaned: list[dict[str, float]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        try:
+            x = float(item["x"])
+            y = float(item["y"])
+            r = float(item["r"])
+            base_r = float(item.get("baseR", r))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not all(math.isfinite(v) for v in (x, y, r, base_r)) or r <= 0:
+            continue
+        cleaned.append(
+            {
+                "x": round(x, 2),
+                "y": round(y, 2),
+                "r": round(max(4.0, r), 2),
+                "baseR": round(max(4.0, base_r), 2),
+            }
+        )
+    return cleaned
+
+
+class QueueItemUpdatePayload(BaseModel):
+    status: str | None = None
+    circles: list[dict[str, Any]] | None = None
+    processedCircles: list[dict[str, Any]] | None = None
+    savedCapIds: list[int] | None = None
+    sourceImageId: int | None = None
+
+
 @app.get("/")
 def serve_index() -> FileResponse:
     if not INDEX_HTML_PATH.is_file():
@@ -831,12 +906,14 @@ def get_user_state(user: dict[str, Any] = Depends(require_user)) -> dict[str, An
         cap_rows = conn.execute("SELECT * FROM caps WHERE user_id = ? ORDER BY id ASC", (uid,)).fetchall()
         box_rows = conn.execute("SELECT * FROM boxes WHERE user_id = ? ORDER BY id ASC", (uid,)).fetchall()
         src_rows = conn.execute("SELECT * FROM source_images WHERE user_id = ? ORDER BY id ASC", (uid,)).fetchall()
+        queue_rows = conn.execute("SELECT * FROM queue_items WHERE user_id = ? ORDER BY id ASC", (uid,)).fetchall()
         prefs = _load_user_preferences(conn, uid)
 
     return {
         "caps": [_serialize_cap(r) for r in cap_rows],
         "boxes": [_serialize_box(r) for r in box_rows],
         "sourceImages": [_serialize_source_image(r) for r in src_rows],
+        "queueItems": [_serialize_queue_item(r) for r in queue_rows],
         "preferences": prefs,
     }
 
@@ -878,16 +955,32 @@ def update_user_preferences(
     return updated_prefs
 
 
-def _cap_image_file_response(row: sqlite3.Row | None) -> FileResponse:
-    if not row or not row["image_path"]:
-        raise HTTPException(status_code=404, detail="Nie znaleziono obrazu kapsla.")
-    abs_path = _safe_media_path(row["image_path"])
+def _media_file_response(
+    rel_path: str | None,
+    mime_type: str | None,
+    fallback_mime: str,
+    not_found_detail: str,
+    missing_file_detail: str,
+) -> FileResponse:
+    if not rel_path:
+        raise HTTPException(status_code=404, detail=not_found_detail)
+    abs_path = _safe_media_path(rel_path)
     if not abs_path or not abs_path.is_file():
-        raise HTTPException(status_code=404, detail="Plik obrazu kapsla nie istnieje.")
+        raise HTTPException(status_code=404, detail=missing_file_detail)
     return FileResponse(
         abs_path,
-        media_type=row["image_mime"] or "image/webp",
+        media_type=mime_type or fallback_mime,
         headers={"Cache-Control": "private, max-age=86400"},
+    )
+
+
+def _cap_image_file_response(row: sqlite3.Row | None) -> FileResponse:
+    return _media_file_response(
+        row["image_path"] if row else None,
+        row["image_mime"] if row else None,
+        "image/webp",
+        "Nie znaleziono obrazu kapsla.",
+        "Plik obrazu kapsla nie istnieje.",
     )
 
 
@@ -1022,16 +1115,211 @@ def get_source_image(source_id: int, user: dict[str, Any] = Depends(require_user
             "SELECT file_path, mime_type FROM source_images WHERE id = ? AND user_id = ?",
             (source_id, user["id"]),
         ).fetchone()
-    if not row or not row["file_path"]:
-        raise HTTPException(status_code=404, detail="Nie znaleziono kopii obrazu.")
-    abs_path = _safe_media_path(row["file_path"])
-    if not abs_path or not abs_path.is_file():
-        raise HTTPException(status_code=404, detail="Plik kopii obrazu nie istnieje.")
-    return FileResponse(
-        abs_path,
-        media_type=row["mime_type"] or "image/jpeg",
-        headers={"Cache-Control": "private, max-age=86400"},
+    return _media_file_response(
+        row["file_path"] if row else None,
+        row["mime_type"] if row else None,
+        "image/jpeg",
+        "Nie znaleziono kopii obrazu.",
+        "Plik kopii obrazu nie istnieje.",
     )
+
+
+@app.get("/api/media/queue/{item_id}")
+def get_queue_image(item_id: int, user: dict[str, Any] = Depends(require_user)) -> FileResponse:
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT file_path, mime_type FROM queue_items WHERE id = ? AND user_id = ?",
+            (item_id, user["id"]),
+        ).fetchone()
+    return _media_file_response(
+        row["file_path"] if row else None,
+        row["mime_type"] if row else None,
+        "image/jpeg",
+        "Nie znaleziono obrazu w kolejce.",
+        "Plik obrazu w kolejce nie istnieje.",
+    )
+
+
+@app.post("/api/queue/items")
+async def create_queue_items(
+    images: list[UploadFile] = File(...),
+    metadata: str = Form("[]"),
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    try:
+        meta_list = json.loads(metadata or "[]")
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=400, detail=f"Nieprawidłowy JSON metadanych kolejki: {exc}") from exc
+    if not isinstance(meta_list, list):
+        meta_list = []
+
+    uid = user["id"]
+    now = _now_ms()
+    staged_files: list[dict[str, Any]] = []
+
+    for idx, upload in enumerate(images):
+        raw = await upload.read()
+        if not raw:
+            continue
+        meta = meta_list[idx] if idx < len(meta_list) and isinstance(meta_list[idx], dict) else {}
+        display_name = str(meta.get("name") or upload.filename or f"zdjecie-{idx + 1}").strip()
+        circles = _sanitize_queue_circles(meta.get("circles"))
+        rel_path, detected_mime = _save_media_bytes(uid, "queue", raw, upload.content_type or "image/jpeg")
+        staged_files.append(
+            {
+                "name": display_name,
+                "mime_type": detected_mime,
+                "size": len(raw),
+                "file_path": rel_path,
+                "circles_json": json.dumps(circles) if circles is not None else None,
+            }
+        )
+
+    if not staged_files:
+        raise HTTPException(status_code=400, detail="Nie przesłano żadnych prawidłowych plików obrazów.")
+
+    created_items: list[dict[str, Any]] = []
+    with _db_lock, get_db() as conn:
+        for entry in staged_files:
+            cur = conn.execute(
+                """
+                INSERT INTO queue_items (
+                    user_id, name, mime_type, size, file_path, status,
+                    circles_json, processed_circles_json, saved_cap_ids_json,
+                    source_image_id, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, 'pending', ?, '[]', '[]', NULL, ?, ?)
+                """,
+                (
+                    uid,
+                    entry["name"],
+                    entry["mime_type"],
+                    entry["size"],
+                    entry["file_path"],
+                    entry["circles_json"],
+                    now,
+                    now,
+                ),
+            )
+            row = conn.execute("SELECT * FROM queue_items WHERE id = ?", (int(cur.lastrowid),)).fetchone()
+            created_items.append(_serialize_queue_item(row))
+
+    return {"items": created_items}
+
+
+@app.put("/api/queue/items/{item_id}")
+def update_queue_item(
+    item_id: int,
+    payload: QueueItemUpdatePayload,
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    uid = user["id"]
+    now = _now_ms()
+    with _db_lock, get_db() as conn:
+        row = conn.execute("SELECT * FROM queue_items WHERE id = ? AND user_id = ?", (item_id, uid)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Nie znaleziono elementu kolejki.")
+
+        fields_set = payload.model_fields_set
+        status = row["status"]
+        if "status" in fields_set and payload.status in ("pending", "processed"):
+            status = payload.status
+
+        circles_json = row["circles_json"]
+        if "circles" in fields_set:
+            sanitized = _sanitize_queue_circles(payload.circles)
+            circles_json = json.dumps(sanitized) if sanitized is not None else None
+
+        processed_circles_json = row["processed_circles_json"]
+        if "processedCircles" in fields_set:
+            sanitized_proc = _sanitize_queue_circles(payload.processedCircles) or []
+            processed_circles_json = json.dumps(sanitized_proc)
+
+        saved_cap_ids_json = row["saved_cap_ids_json"]
+        if "savedCapIds" in fields_set and isinstance(payload.savedCapIds, list):
+            clean_ids = list(dict.fromkeys(int(x) for x in payload.savedCapIds if x is not None))
+            saved_cap_ids_json = json.dumps(clean_ids)
+
+        source_image_id = row["source_image_id"]
+        if "sourceImageId" in fields_set:
+            source_image_id = _validate_user_fk(conn, "source_images", payload.sourceImageId, uid)
+
+        conn.execute(
+            """
+            UPDATE queue_items
+            SET status = ?, circles_json = ?, processed_circles_json = ?,
+                saved_cap_ids_json = ?, source_image_id = ?, updated_at = ?
+            WHERE id = ? AND user_id = ?
+            """,
+            (status, circles_json, processed_circles_json, saved_cap_ids_json, source_image_id, now, item_id, uid),
+        )
+        updated = conn.execute("SELECT * FROM queue_items WHERE id = ?", (item_id,)).fetchone()
+    return _serialize_queue_item(updated)
+
+
+@app.post("/api/queue/items/{item_id}/ensure-source")
+def ensure_queue_item_source_image(item_id: int, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+    uid = user["id"]
+    now = _now_ms()
+    with _db_lock, get_db() as conn:
+        q_row = conn.execute("SELECT * FROM queue_items WHERE id = ? AND user_id = ?", (item_id, uid)).fetchone()
+        if not q_row:
+            raise HTTPException(status_code=404, detail="Nie znaleziono elementu kolejki.")
+
+        if q_row["source_image_id"] is not None:
+            existing_src = conn.execute(
+                "SELECT * FROM source_images WHERE id = ? AND user_id = ?",
+                (q_row["source_image_id"], uid),
+            ).fetchone()
+            if existing_src:
+                return {"sourceImage": _serialize_source_image(existing_src)}
+
+        abs_path = _safe_media_path(q_row["file_path"])
+        if not abs_path or not abs_path.is_file():
+            raise HTTPException(status_code=404, detail="Plik obrazu kolejki nie istnieje.")
+        raw = abs_path.read_bytes()
+        rel_path, detected_mime = _save_media_bytes(uid, "sources", raw, q_row["mime_type"] or "image/jpeg")
+        cur = conn.execute(
+            "INSERT INTO source_images (user_id, name, mime_type, size, file_path, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (uid, q_row["name"] or "obraz-zrodlowy", detected_mime, len(raw), rel_path, now),
+        )
+        src_id = int(cur.lastrowid)
+        conn.execute(
+            "UPDATE queue_items SET source_image_id = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+            (src_id, now, item_id, uid),
+        )
+        src_row = conn.execute("SELECT * FROM source_images WHERE id = ?", (src_id,)).fetchone()
+    return {"sourceImage": _serialize_source_image(src_row)}
+
+
+@app.delete("/api/queue/items/{item_id}")
+def delete_queue_item(item_id: int, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+    uid = user["id"]
+    with _db_lock, get_db() as conn:
+        row = conn.execute(
+            "SELECT file_path FROM queue_items WHERE id = ? AND user_id = ?",
+            (item_id, uid),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Nie znaleziono elementu kolejki.")
+        conn.execute("DELETE FROM queue_items WHERE id = ? AND user_id = ?", (item_id, uid))
+        file_path = row["file_path"]
+    _delete_media_file(file_path)
+    return {"ok": True}
+
+
+@app.delete("/api/queue/items")
+def clear_queue_items(user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+    uid = user["id"]
+    with _db_lock, get_db() as conn:
+        rows = conn.execute(
+            "SELECT file_path FROM queue_items WHERE user_id = ?",
+            (uid,),
+        ).fetchall()
+        conn.execute("DELETE FROM queue_items WHERE user_id = ?", (uid,))
+        paths = [r["file_path"] for r in rows if r["file_path"]]
+    for rel_path in paths:
+        _delete_media_file(rel_path)
+    return {"deletedCount": len(paths)}
 
 
 @app.post("/api/source-images")
