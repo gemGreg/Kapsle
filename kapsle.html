@@ -3950,6 +3950,7 @@
     const clearBtn = document.getElementById('queueClearAllBtn');
     if (!listEl || !countEl) return;
 
+    const prevScrollTop = listEl.scrollTop;
     countEl.textContent = String(batchQueue.length);
 
     const keepIds = new Set(batchQueue.map(q => q.id));
@@ -3997,6 +3998,7 @@
         </div>
       `;
     }).join('');
+    listEl.scrollTop = prevScrollTop;
 
     if (clearBtn) {
       clearBtn.disabled = removableCount === 0;
@@ -8673,7 +8675,7 @@
     .admin-queue-sidebar {
       width: 196px;
       flex: 0 0 196px;
-      max-height: 540px;
+      max-height: max(320px, calc(100vh - 140px));
       display: flex;
       flex-direction: column;
       gap: 8px;
@@ -8880,6 +8882,9 @@
     const summaryEl = popupDoc.getElementById('adminPreviewSummaryStats');
     if (!container) return;
 
+    const prevQueueSidebar = popupDoc.getElementById('adminPreviewQueueSidebar');
+    const prevQueueScrollTop = prevQueueSidebar ? prevQueueSidebar.scrollTop : 0;
+
     container.innerHTML = '';
 
     if (!adminPreviewData) {
@@ -8987,7 +8992,7 @@
       qSection.innerHTML = `
         <div class="admin-queue-section-header">
           <strong>📚 Zdjęcia z kolejki — podgląd z okręgami (${allQueueItems.length})</strong>
-          <span style="color:var(--muted); font-size:0.86rem;">
+          <span id="adminPreviewQueueSelectedMeta" style="color:var(--muted); font-size:0.86rem;">
             Wybrane: <strong>${escapeHtml(selectedQ.name || `Obraz #${selectedQ.id}`)}</strong> •
             Zapisane (żółte): ${processedCount} • Oczekujące (zielone): ${pendingCount}
           </span>
@@ -9005,6 +9010,27 @@
       container.appendChild(qSection);
 
       const qSidebar = popupDoc.getElementById('adminPreviewQueueSidebar');
+      const qCanvas = popupDoc.getElementById('adminPreviewQueueCanvas');
+      const qMeta = popupDoc.getElementById('adminPreviewQueueSelectedMeta');
+
+      const selectAdminPreviewQueueItem = (targetItem) => {
+        if (!targetItem) return;
+        adminPreviewSelectedQueueItemId = targetItem.id;
+        if (qSidebar) {
+          qSidebar.querySelectorAll('.admin-queue-thumb-card[data-admin-queue-id]').forEach(el => {
+            el.classList.toggle('active', Number(el.dataset.adminQueueId) === targetItem.id);
+          });
+        }
+        if (qMeta) {
+          const tProcessed = Array.isArray(targetItem.processedCircles) ? targetItem.processedCircles.length : 0;
+          const tPending = Array.isArray(targetItem.circles) ? targetItem.circles.length : 0;
+          qMeta.innerHTML = `Wybrane: <strong>${escapeHtml(targetItem.name || `Obraz #${targetItem.id}`)}</strong> • Zapisane (żółte): ${tProcessed} • Oczekujące (zielone): ${tPending}`;
+        }
+        if (qCanvas) {
+          drawAdminPreviewQueueCanvas(qCanvas, targetItem);
+        }
+      };
+
       let hasMissingAdminThumbs = false;
       allQueueItems.forEach(item => {
         const isActive = item.id === selectedQ.id;
@@ -9030,18 +9056,18 @@
             <span>${qProc > 0 ? `${qProc} zap.` : `${qPend} okr.`}</span>
           </div>
         `;
-        card.onclick = () => {
-          adminPreviewSelectedQueueItemId = item.id;
-          renderAdminPreviewContent();
-        };
+        card.onclick = () => selectAdminPreviewQueueItem(item);
         if (qSidebar) qSidebar.appendChild(card);
       });
+
+      if (qSidebar && prevQueueScrollTop > 0) {
+        qSidebar.scrollTop = prevQueueScrollTop;
+      }
 
       if (hasMissingAdminThumbs) {
         scheduleAdminPreviewQueueThumbBackfill(allQueueItems);
       }
 
-      const qCanvas = popupDoc.getElementById('adminPreviewQueueCanvas');
       if (qCanvas) {
         drawAdminPreviewQueueCanvas(qCanvas, selectedQ);
       }
