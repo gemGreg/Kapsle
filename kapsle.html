@@ -5811,9 +5811,7 @@
           <button type="button" class="secondary" style="padding:7px 12px; font-size:0.9rem;" onclick="openBackedUpImageById(${safeItemId})">
             Otwórz
           </button>
-          <button type="button" class="danger" style="padding:7px 12px; font-size:0.9rem;" onclick="deleteBackedUpImage(${safeItemId})">
-            Usuń
-          </button>
+          ${linkedCapsCount === 0 ? `<button type="button" class="danger" style="padding:7px 12px; font-size:0.9rem;" onclick="deleteBackedUpImage(${safeItemId})">Usuń</button>` : ''}
         </div>
       `;
       listEl.appendChild(row);
@@ -5845,25 +5843,26 @@
     const item = await activeDb.sourceImages.get(backupId);
     if (!item) return;
 
-    const linkedCaps = await activeDb.caps.where('sourceImageId').equals(backupId).toArray();
-    const msg = linkedCaps.length > 0
-      ? `Usunąć kopię obrazu "${item.name}"? Powiązane kapsle (${linkedCaps.length}) pozostaną w katalogu, ale stracą dostęp do kopii źródłowej.`
-      : `Usunąć kopię obrazu "${item.name}"?`;
+    const allCaps = await activeDb.caps.toArray();
+    const linkedCount = allCaps.filter(c => c.sourceImageId === backupId).length;
+    if (linkedCount > 0) {
+      alert(`Nie można usunąć kopii obrazu „${item.name}”, ponieważ ma przypisane kapsle (${linkedCount}).`);
+      await renderBackupImagesList();
+      return;
+    }
 
-    if (!confirm(msg)) return;
+    if (!confirm(`Usunąć kopię obrazu "${item.name}"?`)) return;
 
-    if (activeDb.isServerAdapter) {
-      await activeDb.sourceImages.delete(backupId);
-    } else {
-      const now = Date.now();
-      await activeDb.transaction('rw', activeDb.caps, activeDb.sourceImages, async () => {
-        for (const cap of linkedCaps) {
-          cap.sourceImageId = null;
-          cap.updatedAt = now;
-          await activeDb.caps.put(cap);
+    await activeDb.sourceImages.delete(backupId);
+    if (activeSourceImageId === backupId) {
+      activeSourceImageId = null;
+    }
+    if (Array.isArray(batchQueue)) {
+      for (const qItem of batchQueue) {
+        if (qItem && qItem.sourceImageId === backupId) {
+          await saveQueueItemPatch(qItem.id, { sourceImageId: null });
         }
-        await activeDb.sourceImages.delete(backupId);
-      });
+      }
     }
 
     await updateBackupCountBadge();

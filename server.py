@@ -1398,7 +1398,6 @@ async def create_source_image(
 @app.delete("/api/source-images/{source_id}")
 def delete_source_image(source_id: int, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
     uid = user["id"]
-    now = _now_ms()
     with _db_lock, get_db() as conn:
         row = conn.execute(
             "SELECT id, file_path FROM source_images WHERE id = ? AND user_id = ?",
@@ -1406,10 +1405,16 @@ def delete_source_image(source_id: int, user: dict[str, Any] = Depends(require_u
         ).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Nie znaleziono kopii obrazu.")
-        conn.execute(
-            "UPDATE caps SET source_image_id = NULL, updated_at = ? WHERE user_id = ? AND source_image_id = ?",
-            (now, uid, source_id),
-        )
+        linked = conn.execute(
+            "SELECT 1 FROM caps WHERE user_id = ? AND source_image_id = ? LIMIT 1",
+            (uid, source_id),
+        ).fetchone()
+        if linked:
+            raise HTTPException(
+                status_code=409,
+                detail="Nie można usunąć kopii obrazu, ponieważ ma przypisane kapsle.",
+            )
+        conn.execute("UPDATE queue_items SET source_image_id = NULL WHERE user_id = ? AND source_image_id = ?", (uid, source_id))
         conn.execute("DELETE FROM source_images WHERE id = ? AND user_id = ?", (source_id, uid))
         file_path = row["file_path"]
     _delete_media_file(file_path)
