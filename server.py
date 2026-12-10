@@ -596,10 +596,21 @@ def create_backup_zip(now_dt: datetime | None = None) -> Path:
                     "capsCount": int(src_conn.execute("SELECT COUNT(*) FROM caps").fetchone()[0]),
                     "boxesCount": int(src_conn.execute("SELECT COUNT(*) FROM boxes").fetchone()[0]),
                     "sourceImagesCount": int(src_conn.execute("SELECT COUNT(*) FROM source_images").fetchone()[0]),
+                    "queueItemsCount": int(src_conn.execute("SELECT COUNT(*) FROM queue_items").fetchone()[0]),
+                    "queueThumbsCount": int(
+                        src_conn.execute(
+                            "SELECT COUNT(*) FROM queue_items WHERE thumb_path IS NOT NULL AND thumb_path != ''"
+                        ).fetchone()[0]
+                    ),
+                    "userPreferencesCount": int(src_conn.execute("SELECT COUNT(*) FROM user_preferences").fetchone()[0]),
                 }
 
             media_files = sorted(
-                (p for p in MEDIA_DIR.rglob("*") if p.is_file() and not p.is_symlink()),
+                (
+                    p
+                    for p in MEDIA_DIR.rglob("*")
+                    if p.is_file() and not p.is_symlink() and not p.resolve().is_relative_to(BACKUP_DIR)
+                ),
                 key=lambda p: p.relative_to(MEDIA_DIR).as_posix(),
             )
 
