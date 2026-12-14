@@ -1390,6 +1390,7 @@
   <header>
     <h1>🍺 Katalog i Analizator Kapsli</h1>
     <div class="header-right">
+      <button type="button" id="playPuzzleBtn" class="secondary" onclick="openPuzzlePage()" title="Otwórz stronę z puzzlami w nowej karcie">🧩 Zagraj w puzzle</button>
       <div id="statusBadge" class="status-badge">Ładowanie silnika OpenCV...</div>
       <div class="theme-switcher" role="group" aria-label="Wybór motywu">
         <button
@@ -1860,6 +1861,17 @@
   currentThemeMode = readStoredThemeMode();
   applyThemeToDocument(document, currentThemeMode);
   syncThemeSwatchButtons();
+
+  function getPuzzlePageUrl() {
+    if (window.location.origin && window.location.origin !== 'null') {
+      return `${window.location.origin}/puzzle/`;
+    }
+    return new URL('puzzle/', window.location.href).href;
+  }
+
+  function openPuzzlePage() {
+    window.open(getPuzzlePageUrl(), '_blank', 'noopener,noreferrer');
+  }
 
   // ==========================================
   // 1. KONFIGURACJA LOKALNEJ BAZY DANYCH (IndexedDB / Dexie) ORAZ STAN SILNIKÓW
