@@ -7157,8 +7157,7 @@
       --status-ok: #15803d;
       --status-warn: #b45309;
       --cap-label-text: #334155;
-      --tab-even-bg: #ffffff;
-      --tab-odd-bg: #e7eef7;
+      --tab-bg: #e7eef7;
       --tab-border: #cbd5e1;
       --thumb-size: ${thumbSize}px;
       color-scheme: light;
@@ -7194,8 +7193,7 @@
       --status-ok: #4ade80;
       --status-warn: #fbbf24;
       --cap-label-text: #cdd2dc;
-      --tab-even-bg: #262a30;
-      --tab-odd-bg: #1c1f24;
+      --tab-bg: #1c1f24;
       --tab-border: #3d424b;
       color-scheme: dark;
     }
@@ -7373,15 +7371,10 @@
       gap: 8px;
     }
     .b-tab-group {
+      background: var(--tab-bg);
       border: 1px solid var(--tab-border);
       border-radius: 8px;
       padding: 8px 10px;
-    }
-    .b-tab-group.b-tab-even {
-      background: var(--tab-even-bg);
-    }
-    .b-tab-group.b-tab-odd {
-      background: var(--tab-odd-bg);
     }
     .b-tab-header {
       display: flex;
@@ -7974,10 +7967,10 @@
     const listEl = popupDoc.createElement('div');
     listEl.className = 'b-tab-list';
 
-    sortedTabs.forEach((tabName, tabIdx) => {
+    sortedTabs.forEach((tabName) => {
       const tabCaps = groupsMap.get(tabName);
       const tabGroupEl = popupDoc.createElement('div');
-      tabGroupEl.className = `b-tab-group ${tabIdx % 2 === 0 ? 'b-tab-even' : 'b-tab-odd'}`;
+      tabGroupEl.className = 'b-tab-group';
       tabGroupEl.dataset.boxTab = tabName;
 
       const tabHeaderEl = popupDoc.createElement('div');
@@ -8246,6 +8239,7 @@
       await activeDb.transaction('rw', activeDb.caps, activeDb.boxes, async () => {
         for (const cap of capsInBox) {
           cap.boxId = null;
+          cap.boxTab = '1';
           cap.updatedAt = now;
           await activeDb.caps.put(cap);
         }
@@ -8342,6 +8336,14 @@
     if (!activeDb) return;
     const cap = await activeDb.caps.get(capId);
     if (!cap || cap.boxId == null) return;
+
+    const box = await activeDb.boxes.get(cap.boxId);
+    const boxLabel = box?.name ? `„${box.name}”` : `#${cap.boxId}`;
+    const capLabel = (cap.ocrText && cap.ocrText.trim()) ? `„${cap.ocrText.trim()}” (#${capId})` : `#${capId}`;
+    const confirmFn = (boxesWindowRef && !boxesWindowRef.closed) ? boxesWindowRef.confirm.bind(boxesWindowRef) : confirm;
+    if (!confirmFn(`Wyjąć kapsel ${capLabel} z pudełka ${boxLabel} (zakładka ${normalizeBoxTab(cap.boxTab)})?`)) {
+      return;
+    }
 
     cap.boxId = null;
     cap.boxTab = '1';
