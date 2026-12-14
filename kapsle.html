@@ -7944,14 +7944,7 @@
   }
 
   function updateBoxesSelectionUi(popupDoc) {
-    syncPopupSelectionUi(popupDoc, 'boxesSelectedCount', '.b-assign-sel-btn', '+ Włóż zaznaczone');
-    if (popupDoc) {
-      const count = selectedCapIds.size;
-      popupDoc.querySelectorAll('.b-move-tab-btn').forEach(btn => {
-        btn.textContent = count > 0 ? `Przenieś do zakładki (${count})` : 'Przenieś do zakładki';
-        btn.classList.toggle('has-selection', count > 0);
-      });
-    }
+    syncPopupSelectionUi(popupDoc, 'boxesSelectedCount', '.b-move-tab-btn', 'Przenieś do zakładki');
   }
 
   function renderCapsGroupedByTab(popupDoc, parentEl, caps, opts = {}) {
@@ -8253,39 +8246,6 @@
     await renderBoxesWindow();
   }
 
-  async function assignSelectionToBox(boxId) {
-    if (selectedCapIds.size === 0) {
-      setBoxesStatus('Najpierw zaznacz kapsle (kliknij kapsle poniżej lub w innym oknie).', true);
-      return;
-    }
-
-    const activeDb = await initDatabase();
-    if (!activeDb) return;
-    const box = await activeDb.boxes.get(boxId);
-    if (!box) return;
-
-    const { updatedCount: assignedCount, extraCount: movedCount } = await bulkUpdateCapsByIds(selectedCapIds, (cap) => {
-      if (cap.boxId === boxId) return { changed: false };
-      const hadPreviousBox = cap.boxId != null;
-      cap.boxId = boxId;
-      cap.boxTab = normalizeBoxTab(cap.boxTab);
-      return { changed: true, extra: hadPreviousBox };
-    });
-
-    if (assignedCount > 0) {
-      const movedNote = movedCount > 0 ? ` (przeniesiono z innych pudełek: ${movedCount})` : '';
-      setBoxesStatus(`Włożono ${assignedCount} kapsli do pudełka „${box.name}”${movedNote}.`);
-    } else {
-      setBoxesStatus(`Wszystkie zaznaczone kapsle są już w pudełku „${box.name}”.`);
-    }
-
-    selectedCapIds.clear();
-    lastSelectedCapId = null;
-
-    await renderCatalog({ skipBoxesSync: true });
-    await renderBoxesWindow();
-  }
-
   async function assignSelectionToBoxTab(boxId, rawTabName) {
     if (selectedCapIds.size === 0) {
       setBoxesStatus('Najpierw zaznacz kapsle (kliknij kapsle poniżej lub w innym oknie).', true);
@@ -8515,13 +8475,6 @@
         selectGroupBtn.disabled = boxCaps.length === 0;
         selectGroupBtn.onclick = () => selectAllCapsInBoxSection(boxCaps, `pudełko „${box.name}”`);
 
-        const assignBtn = popupDoc.createElement('button');
-        assignBtn.type = 'button';
-        assignBtn.className = 'c-btn c-btn-primary b-assign-sel-btn';
-        assignBtn.setAttribute('data-special', '0');
-        assignBtn.title = `Włóż zaznaczone kapsle do pudełka „${box.name}” (kapsel może być tylko w 1 pudełku naraz)`;
-        assignBtn.onclick = () => assignSelectionToBox(box.id);
-
         const tabAssignWrap = popupDoc.createElement('div');
         tabAssignWrap.className = 'b-tab-assign-wrap';
 
@@ -8569,7 +8522,6 @@
         deleteBtn.onclick = () => deleteBoxById(box.id);
 
         actionsEl.appendChild(selectGroupBtn);
-        actionsEl.appendChild(assignBtn);
         actionsEl.appendChild(tabAssignWrap);
         actionsEl.appendChild(renameBtn);
         actionsEl.appendChild(deleteBtn);
@@ -8585,7 +8537,7 @@
           emptyEl.className = 'c-section-empty';
           emptyEl.textContent = hasAssignedFilter
             ? 'Brak pasujących kapsli w tym pudełku dla aktywnych filtrów.'
-            : 'Pudełko jest puste — zaznacz kapsle i kliknij „+ Włóż zaznaczone”.';
+            : 'Pudełko jest puste — zaznacz kapsle, wpisz zakładkę i kliknij „Przenieś do zakładki”.';
           gridEl.appendChild(emptyEl);
           sectionEl.appendChild(gridEl);
         } else {
