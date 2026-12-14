@@ -265,6 +265,7 @@ def init_db() -> None:
                 source_image_path TEXT NOT NULL DEFAULT '',
                 source_image_id INTEGER REFERENCES source_images(id) ON DELETE SET NULL,
                 box_id INTEGER REFERENCES boxes(id) ON DELETE SET NULL,
+                box_tab TEXT NOT NULL DEFAULT '1',
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL
             );
@@ -305,6 +306,14 @@ def init_db() -> None:
             conn.execute("ALTER TABLE queue_items ADD COLUMN thumb_path TEXT")
         if "thumb_mime" not in queue_cols:
             conn.execute("ALTER TABLE queue_items ADD COLUMN thumb_mime TEXT")
+
+        cap_cols = {
+            r["name"]
+            for r in conn.execute("PRAGMA table_info(caps)").fetchall()
+        }
+        if "box_tab" not in cap_cols:
+            conn.execute("ALTER TABLE caps ADD COLUMN box_tab TEXT NOT NULL DEFAULT '1'")
+        conn.execute("UPDATE caps SET box_tab = '1' WHERE box_tab IS NULL OR TRIM(box_tab) = ''")
 
 
 def _now_ms() -> int:
@@ -434,7 +443,13 @@ def _normalize_str_list(raw: Any) -> list[str]:
     return seen
 
 
+def _normalize_box_tab(raw: Any) -> str:
+    clean = str(raw or "").strip()
+    return clean if clean else "1"
+
+
 def _serialize_cap(row: sqlite3.Row, image_url_prefix: str = "/api/media/caps") -> dict[str, Any]:
+    row_keys = row.keys()
     return {
         "id": row["id"],
         "colors": json.loads(row["colors_json"] or "[]"),
@@ -444,6 +459,7 @@ def _serialize_cap(row: sqlite3.Row, image_url_prefix: str = "/api/media/caps") 
         "sourceImagePath": row["source_image_path"] or "",
         "sourceImageId": row["source_image_id"],
         "boxId": row["box_id"],
+        "boxTab": _normalize_box_tab(row["box_tab"] if "box_tab" in row_keys else "1"),
         "createdAt": row["created_at"],
         "updatedAt": row["updated_at"],
         "imageUrl": f"{image_url_prefix}/{row['id']}" if row["image_path"] else None,
@@ -724,6 +740,7 @@ class CapUpdatePayload(BaseModel):
     sourceImagePath: str | None = None
     sourceImageId: int | None = None
     boxId: int | None = None
+    boxTab: str | None = None
 
 
 class BulkUpdateCapsPayload(BaseModel):
@@ -731,6 +748,7 @@ class BulkUpdateCapsPayload(BaseModel):
     op: str
     values: list[str] | None = None
     boxId: int | None = None
+    boxTab: str | None = None
 
 
 class BulkDeleteCapsPayload(BaseModel):
@@ -746,6 +764,7 @@ class BulkPutCapItem(BaseModel):
     sourceImagePath: str = ""
     sourceImageId: int | None = None
     boxId: int | None = None
+    boxTab: str | None = None
 
 
 class BulkPutCapsPayload(BaseModel):
@@ -1667,6 +1686,7 @@ async def create_caps_batch(
             img_mime = img_info[1] if img_info else None
             src_id = _validate_user_fk(conn, "source_images", item.get("sourceImageId"), uid)
             box_id = _validate_user_fk(conn, "boxes", item.get("boxId"), uid)
+            box_tab = _normalize_box_tab(item.get("boxTab"))
             created_ms = int(item.get("createdAt") or now)
             updated_ms = int(item.get("updatedAt") or created_ms)
 
@@ -1674,9 +1694,9 @@ async def create_caps_batch(
                 """
                 INSERT INTO caps (
                     user_id, image_path, image_mime, colors_json, tags_json,
-                    ocr_text, notes, source_image_path, source_image_id, box_id,
+                    ocr_text, notes, source_image_path, source_image_id, box_id, box_tab,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     uid,
@@ -1689,6 +1709,7 @@ async def create_caps_batch(
                     str(item.get("sourceImagePath") or ""),
                     src_id,
                     box_id,
+                    box_tab,
                     created_ms,
                     updated_ms,
                 ),
@@ -1716,12 +1737,13 @@ def update_cap(cap_id: int, payload: CapUpdatePayload, user: dict[str, Any] = De
         source_path = (payload.sourceImagePath or "") if "sourceImagePath" in fields_set else (row["source_image_path"] or "")
         source_id = _validate_user_fk(conn, "source_images", payload.sourceImageId, uid) if "sourceImageId" in fields_set else row["source_image_id"]
         box_id = _validate_user_fk(conn, "boxes", payload.boxId, uid) if "boxId" in fields_set else row["box_id"]
+        box_tab = _normalize_box_tab(payload.boxTab) if "boxTab" in fields_set else _normalize_box_tab(row["box_tab"])
 
         conn.execute(
             """
             UPDATE caps
             SET colors_json = ?, tags_json = ?, ocr_text = ?, notes = ?,
-                source_image_path = ?, source_image_id = ?, box_id = ?, updated_at = ?
+                source_image_path = ?, source_image_id = ?, box_id = ?, box_tab = ?, updated_at = ?
             WHERE id = ? AND user_id = ?
             """,
             (
@@ -1732,6 +1754,7 @@ def update_cap(cap_id: int, payload: CapUpdatePayload, user: dict[str, Any] = De
                 source_path,
                 source_id,
                 box_id,
+                box_tab,
                 now,
                 cap_id,
                 uid,
@@ -1754,11 +1777,13 @@ def bulk_update_caps(payload: BulkUpdateCapsPayload, user: dict[str, Any] = Depe
 
     with _db_lock, get_db() as conn:
         target_box_id = None
-        if payload.op == "set_box":
+        if payload.op in ("set_box", "set_box_tab"):
             if payload.boxId is not None:
                 target_box_id = _validate_user_fk(conn, "boxes", payload.boxId, uid)
                 if target_box_id is None:
                     raise HTTPException(status_code=404, detail="Docelowe pudełko nie istnieje.")
+        has_target_tab = "boxTab" in payload.model_fields_set and payload.boxTab is not None
+        target_box_tab = _normalize_box_tab(payload.boxTab) if has_target_tab else None
 
         placeholders = ",".join("?" for _ in ids)
         rows = conn.execute(
@@ -1773,6 +1798,7 @@ def bulk_update_caps(payload: BulkUpdateCapsPayload, user: dict[str, Any] = Depe
             colors = json.loads(row["colors_json"] or "[]")
             tags = json.loads(row["tags_json"] or "[]")
             box_id = row["box_id"]
+            box_tab = _normalize_box_tab(row["box_tab"])
 
             if payload.op == "add_tags" and incoming_vals:
                 merged = list(dict.fromkeys([*tags, *incoming_vals]))
@@ -1784,17 +1810,24 @@ def bulk_update_caps(payload: BulkUpdateCapsPayload, user: dict[str, Any] = Depe
                 if len(merged) != len(colors) or merged != colors:
                     colors = merged
                     changed = True
-            elif payload.op == "set_box":
-                if box_id != target_box_id:
-                    if box_id is not None and target_box_id is not None:
-                        extra_count += 1
-                    box_id = target_box_id
+            elif payload.op in ("set_box", "set_box_tab"):
+                if payload.op == "set_box" or payload.boxId is not None:
+                    if box_id != target_box_id:
+                        if box_id is not None and target_box_id is not None:
+                            extra_count += 1
+                        box_id = target_box_id
+                        changed = True
+                if target_box_tab is not None and box_tab != target_box_tab:
+                    box_tab = target_box_tab
+                    changed = True
+                elif box_id is None and box_tab != "1":
+                    box_tab = "1"
                     changed = True
 
             if changed:
                 conn.execute(
-                    "UPDATE caps SET colors_json = ?, tags_json = ?, box_id = ?, updated_at = ? WHERE id = ? AND user_id = ?",
-                    (json.dumps(colors), json.dumps(tags), box_id, now, row["id"], uid),
+                    "UPDATE caps SET colors_json = ?, tags_json = ?, box_id = ?, box_tab = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+                    (json.dumps(colors), json.dumps(tags), box_id, box_tab, now, row["id"], uid),
                 )
                 refreshed = conn.execute("SELECT * FROM caps WHERE id = ?", (row["id"],)).fetchone()
                 updated_caps.append(_serialize_cap(refreshed))
@@ -1816,11 +1849,12 @@ def bulk_put_caps(payload: BulkPutCapsPayload, user: dict[str, Any] = Depends(re
                 continue
             source_id = _validate_user_fk(conn, "source_images", item.sourceImageId, uid)
             box_id = _validate_user_fk(conn, "boxes", item.boxId, uid)
+            box_tab = _normalize_box_tab(item.boxTab)
             conn.execute(
                 """
                 UPDATE caps
                 SET colors_json = ?, tags_json = ?, ocr_text = ?, notes = ?,
-                    source_image_path = ?, source_image_id = ?, box_id = ?, updated_at = ?
+                    source_image_path = ?, source_image_id = ?, box_id = ?, box_tab = ?, updated_at = ?
                 WHERE id = ? AND user_id = ?
                 """,
                 (
@@ -1831,6 +1865,7 @@ def bulk_put_caps(payload: BulkPutCapsPayload, user: dict[str, Any] = Depends(re
                     item.sourceImagePath or "",
                     source_id,
                     box_id,
+                    box_tab,
                     now,
                     item.id,
                     uid,
@@ -1917,7 +1952,7 @@ def delete_box(box_id: int, user: dict[str, Any] = Depends(require_user)) -> dic
         if not row:
             raise HTTPException(status_code=404, detail="Nie znaleziono pudełka.")
         conn.execute(
-            "UPDATE caps SET box_id = NULL, updated_at = ? WHERE user_id = ? AND box_id = ?",
+            "UPDATE caps SET box_id = NULL, box_tab = '1', updated_at = ? WHERE user_id = ? AND box_id = ?",
             (now, uid, box_id),
         )
         conn.execute("DELETE FROM boxes WHERE id = ? AND user_id = ?", (box_id, uid))
@@ -2021,6 +2056,7 @@ def export_zip(user: dict[str, Any] = Depends(require_user)) -> StreamingRespons
                     "sourceImagePath": c["source_image_path"] or "",
                     "sourceImageFile": source_id_to_zip.get(int(c["source_image_id"])) if c["source_image_id"] is not None else None,
                     "boxId": int(c["box_id"]) if c["box_id"] is not None and int(c["box_id"]) in valid_box_ids else None,
+                    "boxTab": _normalize_box_tab(c["box_tab"] if "box_tab" in c.keys() else "1"),
                     "createdAt": c["created_at"],
                     "updatedAt": c["updated_at"],
                     "imageFile": image_file,
@@ -2166,6 +2202,7 @@ async def import_zip(
                     "source_image_path": str(c_item.get("sourceImagePath") or ""),
                     "src_idx": src_idx,
                     "box_idx": box_idx,
+                    "box_tab": _normalize_box_tab(c_item.get("boxTab")),
                     "created_at": created_ms,
                     "updated_at": int(c_item.get("updatedAt") or created_ms),
                 }
@@ -2210,9 +2247,9 @@ async def import_zip(
                 """
                 INSERT INTO caps (
                     user_id, image_path, image_mime, colors_json, tags_json,
-                    ocr_text, notes, source_image_path, source_image_id, box_id,
+                    ocr_text, notes, source_image_path, source_image_id, box_id, box_tab,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     uid,
@@ -2225,6 +2262,7 @@ async def import_zip(
                     c["source_image_path"],
                     src_id,
                     box_id,
+                    c["box_tab"],
                     c["created_at"],
                     c["updated_at"],
                 ),
