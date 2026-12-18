@@ -7986,7 +7986,10 @@
 
       const tabLabelEl = popupDoc.createElement('span');
       tabLabelEl.className = 'b-tab-label';
-      tabLabelEl.textContent = `📑 Zakładka: ${tabName}`;
+      const boxName = (opts.boxName || '').trim();
+      tabLabelEl.textContent = boxName
+        ? `📦 ${boxName}, 📑 Zakładka: ${tabName}`
+        : `📑 Zakładka: ${tabName}`;
       tabTitleWrap.appendChild(tabLabelEl);
 
       const tabCountEl = popupDoc.createElement('span');
@@ -8554,6 +8557,7 @@
           sectionEl.appendChild(gridEl);
         } else {
           const boxOrderedIds = renderCapsGroupedByTab(popupDoc, sectionEl, boxCaps, {
+            boxName: box.name,
             onSelectTabCaps: (tabName, tabCaps) =>
               selectAllCapsInBoxSection(tabCaps, `pudełko „${box.name}”, zakładka „${tabName}”`),
             buildTile: (cap, orderedIds) =>
@@ -9189,6 +9193,7 @@
     } else if (!isUnassigned) {
       const noopUrls = [];
       renderCapsGroupedByTab(popupDoc, sectionEl, visibleCaps, {
+        boxName,
         buildTile: (cap) =>
           createSharedCapTile(popupDoc, adminPreviewWindowRef, noopUrls, cap, {
             readOnly: true,
