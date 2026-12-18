@@ -928,9 +928,8 @@
       border-radius: 6px;
       padding: 4px 8px;
       margin-bottom: 8px;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
+      line-height: 1.3;
+      overflow-wrap: anywhere;
     }
 
     /* Edytowalna etykieta OCR */
@@ -5705,7 +5704,7 @@
       const boxName = cap.boxId != null ? boxNameById.get(cap.boxId) : null;
       const boxTabLabel = normalizeBoxTab(cap.boxTab);
       const boxHtml = boxName
-        ? `<div class="box-badge" title="Fizyczne pudełko: ${escapeHtml(boxName)} (zakładka ${escapeHtml(boxTabLabel)})">📦 ${escapeHtml(boxName)} • zakł. ${escapeHtml(boxTabLabel)}</div>`
+        ? `<div class="box-badge" title="Fizyczne pudełko: ${escapeHtml(boxName)} (zakładka ${escapeHtml(boxTabLabel)})">📦 ${escapeHtml(boxName)} 📑 ${escapeHtml(boxTabLabel)}</div>`
         : '';
 
       const imgSrc = getCapImageSrc(cap, true);
