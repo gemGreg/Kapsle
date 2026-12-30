@@ -120,6 +120,8 @@ def new_page(browser, live_server):
     contexts = []
     errors = []
 
+    changed = set()
+
     def library(route):
         url = route.request.url
         if url == "https://accounts.google.com/gsi/client":  # Google's login button: the tests log in without it
@@ -130,15 +132,15 @@ def new_page(browser, live_server):
             route.abort()
             return
         route.fulfill(
-            path=fetch_libs.local_path(url),
+            body=fetch_libs.local_path(url).read_bytes() + (b"\n// changed" if url in changed else b""),
             content_type="application/gzip" if url.endswith(".gz") else "text/javascript",
             headers={"access-control-allow-origin": "*"},
         )
 
-    def open_page(login=None):
+    def open_page(login=None, address="/"):
         context = browser.new_context(base_url=live_server)
         contexts.append(context)
-        context.route(lambda url: not url.startswith((live_server, "blob:", "data:")), library)
+        context.route(lambda url: not url.startswith((live_server, "file:", "blob:", "data:")), library)
         if login:
             res = context.request.post("/api/auth/google", data={"credential": f"google-says:{login}"})
             assert res.ok, res.text()
@@ -151,11 +153,12 @@ def new_page(browser, live_server):
 
         page.on("dialog", answer)
         page.on("pageerror", lambda e: errors.append(f"error in the page: {e}"))
-        page.goto("/")
+        page.goto(address)
         page.wait_for_function("() => cvReady && document.getElementById('catalogStats').innerText.includes('kapsli')")
         return page
 
     open_page.errors = errors
+    open_page.changed = changed  # addresses of libraries that arrive with other bytes than they should
     yield open_page
     for context in contexts:
         context.close()
