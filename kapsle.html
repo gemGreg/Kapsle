@@ -2124,9 +2124,16 @@
       serverAuthState.user = null;
       serverStateCache = null;
       if (typeof closeAdminPreviewWindow === 'function') closeAdminPreviewWindow();
-      syncUiTagCloudHeightsFromActiveSource();
-      refreshAuthBarUi();
-      throw new Error("Sesja wygasła lub wymagane jest ponowne logowanie Google.");
+      // Od tej chwili działa baza lokalna, a jej kapsle mają te same numery: zaznaczenie i otwarty kapsel muszą zniknąć.
+      closeCapModal();
+      resetCatalogUiContextForModeSwitch();
+      const message = "Sesja wygasła lub wymagane jest ponowne logowanie Google.";
+      refreshAuthBarUi().then(() => {
+        const errEl = document.getElementById('authInlineError');
+        if (errEl) errEl.textContent = message;
+      });
+      renderCatalog();
+      throw new Error(message);
     }
     if (!res.ok) {
       let detail = `HTTP ${res.status}`;
