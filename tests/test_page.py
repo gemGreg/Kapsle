@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import base64
+import re
 
+import fetch_libs
 import pytest
 from conftest import ROOT, USER
 
@@ -168,3 +170,18 @@ def test_finding_caps_gives_its_memory_back(new_page, browser):
         }"""
     )
     assert (seen, kept, circles) == (6, 0, 5)
+
+
+def test_every_library_is_named_by_version_and_checksum():
+    html = (ROOT / "kapsle.html").read_text(encoding="utf-8")
+    scripts = re.findall(r'"(https://cdn\.jsdelivr\.net/[^"]+\.js)",\s*"sha384-([^"]+)"', html)
+    assert len(scripts) == 4
+    assert [url for url, checksum in scripts if fetch_libs.SHA384.get(url) != checksum] == []
+    assert re.findall(r"cdn\.jsdelivr\.net/npm/(?:@[^/]+/)?[^/@]+@(?!\d+\.\d+\.\d+)", html) == []
+
+
+def test_a_changed_library_does_not_run(new_page):
+    (url,) = [u for u in fetch_libs.SHA384 if u.endswith("tesseract.min.js")]
+    new_page.changed.add(url)
+    page = new_page()
+    assert page.evaluate("() => [typeof Dexie, typeof JSZip, typeof Tesseract]") == ["function", "function", "undefined"]

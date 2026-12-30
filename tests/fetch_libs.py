@@ -22,8 +22,8 @@ NPM = "https://cdn.jsdelivr.net/npm/"
 SHA384 = {
     NPM + "dexie@3.2.4/dist/dexie.min.js": "vG8R9Zn5YZHCeXt9gLNp8MnsUCqmIy7HPxhdOdLGa/30/c8uZXFrrN0iKGID/ZvC",
     NPM + "jszip@3.10.1/dist/jszip.min.js": "+mbV2IY1Zk/X1p/nWllGySJSUN8uMs+gUAN10Or95UBH0fpj6GfKgPmgC5EXieXG",
-    NPM + "tesseract.js@5/dist/tesseract.min.js": "GJqSu7vueQ9qN0E9yLPb3Wtpd7OrgK8KmYzC8T1IysG1bcvxvIO4qtYR/D3A991F",
-    NPM + "tesseract.js@5/dist/worker.min.js": "zxn+VqofFzXpH99dUb3fa4ywoSBQJPy6/6oEaJHPlblZXr53a0g1Jl6720vgSzB7",
+    NPM + "tesseract.js@5.1.1/dist/tesseract.min.js": "GJqSu7vueQ9qN0E9yLPb3Wtpd7OrgK8KmYzC8T1IysG1bcvxvIO4qtYR/D3A991F",
+    NPM + "tesseract.js@5.1.1/dist/worker.min.js": "zxn+VqofFzXpH99dUb3fa4ywoSBQJPy6/6oEaJHPlblZXr53a0g1Jl6720vgSzB7",
     NPM + "tesseract.js-core@5.1.0/tesseract-core-simd-lstm.wasm.js": (
         "Tjuac0QRXwtcZBXit5BuSOz0GZsegf0gd/Kw7bivsOZ5D7psVooCXKZyu5qxo/L4"
     ),

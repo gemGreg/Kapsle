@@ -5,8 +5,18 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Katalog i Analizator Kapsli</title>
   <script>
+    // Skrypt z CDN: przeglądarka uruchomi go tylko wtedy, gdy zgadza się suma kontrolna (SHA-384) pliku.
+    // Przy zmianie wersji biblioteki trzeba zmienić też sumę.
+    function createCdnScript(src, integrity) {
+      const script = document.createElement('script');
+      script.src = src;
+      script.integrity = integrity;
+      script.crossOrigin = 'anonymous';
+      return script;
+    }
+
     // Pomocnik: najpierw lokalny plik JS, w razie błędu ładowania — fallback HTTPS
-    function loadScriptWithFallback(localSrc, fallbackSrc, options = {}) {
+    function loadScriptWithFallback(localSrc, fallbackSrc, fallbackIntegrity, options = {}) {
       const script = document.createElement('script');
       script.src = localSrc;
       if (options.async) script.async = true;
@@ -22,8 +32,7 @@
           }
           return;
         }
-        const fallback = document.createElement('script');
-        fallback.src = fallbackSrc;
+        const fallback = createCdnScript(fallbackSrc, fallbackIntegrity);
         if (options.async) fallback.async = true;
         fallback.onload = () => {
           if (typeof options.onLoad === 'function') options.onLoad();
@@ -39,21 +48,25 @@
       document.head.appendChild(script);
     }
 
-    loadScriptWithFallback(
-      "./libs/dexie.min.js",
-      "https://cdn.jsdelivr.net/npm/dexie@3.2.4/dist/dexie.min.js"
-    );
+    const DEXIE_CDN = [
+      "https://cdn.jsdelivr.net/npm/dexie@3.2.4/dist/dexie.min.js",
+      "sha384-vG8R9Zn5YZHCeXt9gLNp8MnsUCqmIy7HPxhdOdLGa/30/c8uZXFrrN0iKGID/ZvC"
+    ];
+    loadScriptWithFallback("./libs/dexie.min.js", ...DEXIE_CDN);
     loadScriptWithFallback(
       "./libs/jszip.min.js",
-      "https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"
+      "https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js",
+      "sha384-+mbV2IY1Zk/X1p/nWllGySJSUN8uMs+gUAN10Or95UBH0fpj6GfKgPmgC5EXieXG"
     );
     loadScriptWithFallback(
       "./libs/tesseract/tesseract.min.js",
-      "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"
+      "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js",
+      "sha384-GJqSu7vueQ9qN0E9yLPb3Wtpd7OrgK8KmYzC8T1IysG1bcvxvIO4qtYR/D3A991F"
     );
     loadScriptWithFallback(
       "./libs/opencv.js",
       "https://cdn.jsdelivr.net/npm/@techstark/opencv-js@4.8.0-release.10/dist/opencv.js",
+      "sha384-ep0BDz2QoMxstQVXvgidEI/KMP7KM0/Pltu8BqcrwV+GjUmlIuNtYnLgI7XyWrrV",
       {
         async: true,
         onLoad: () => {
@@ -1899,9 +1912,7 @@
         const elapsed = Date.now() - start;
         if (!cdnRetried && elapsed > 2000) {
           cdnRetried = true;
-          const retryScript = document.createElement('script');
-          retryScript.src = "https://cdn.jsdelivr.net/npm/dexie@3.2.4/dist/dexie.min.js";
-          document.head.appendChild(retryScript);
+          document.head.appendChild(createCdnScript(...DEXIE_CDN));
         }
 
         if (elapsed >= timeoutMs) {
@@ -2843,7 +2854,7 @@
   const WEBP_QUALITY = 0.75;
 
   const TESSERACT_LOCAL_BASE = new URL("./libs/tesseract/", window.location.href).href;
-  const TESSERACT_CDN_WORKER = "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/worker.min.js";
+  const TESSERACT_CDN_WORKER = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js";
   const TESSERACT_CDN_CORE = "https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.0";
   const TESSERACT_CDN_LANG = "https://tessdata.projectnaptha.com/4.0.0";
 
