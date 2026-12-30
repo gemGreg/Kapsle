@@ -5,7 +5,7 @@ from __future__ import annotations
 import base64
 
 import pytest
-from conftest import USER
+from conftest import ROOT, USER
 
 # x, y, radius, colour of the cap, colour of the text, text
 CAPS = [
@@ -30,12 +30,16 @@ DRAW = """(caps) => {
 }"""
 
 
-@pytest.fixture(scope="session")
-def sheet(browser):
+def draw(browser, caps):
     page = browser.new_page()
-    png = base64.b64decode(page.evaluate(DRAW, CAPS))
+    png = base64.b64decode(page.evaluate(DRAW, caps))
     page.close()
     return {"name": "sheet.png", "mimeType": "image/png", "buffer": png}
+
+
+@pytest.fixture(scope="session")
+def sheet(browser):
+    return draw(browser, CAPS)
 
 
 def wait_for_step(page, word, button):
@@ -69,9 +73,13 @@ def caps_of(page):
     )
 
 
-@pytest.mark.parametrize("login", [None, USER], ids=["in the browser", "on the server"])
-def test_a_photo_becomes_caps_that_survive_a_reload(new_page, sheet, login):
-    page = new_page(login)
+@pytest.mark.parametrize(
+    ("login", "address"),
+    [(None, "/"), (USER, "/"), (None, (ROOT / "kapsle.html").as_uri())],
+    ids=["in the browser", "on the server", "the bare file, no server"],
+)
+def test_a_photo_becomes_caps_that_survive_a_reload(new_page, sheet, login, address):
+    page = new_page(login, address)
     add_photos(page, sheet)
     circles = page.evaluate("() => currentCircles.map(c => [c.x, c.y, c.r])")
     assert len(circles) == len(CAPS)
