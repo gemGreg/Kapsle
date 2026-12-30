@@ -89,3 +89,7 @@ tymczasowych, nie ruszają `data/` i nie łączą się z siecią.
 - Rozmiar wgrywanych plików nie jest ograniczony.
 - Przycisk „Zagraj w puzzle” otwiera `/puzzle/` pod tym samym adresem. To osobna gra,
   [gemGreg/Puzzle](https://github.com/gemGreg/Puzzle); serwer Kapsli jej nie udostępnia.
+
+## Licencja
+
+[MIT](LICENSE)

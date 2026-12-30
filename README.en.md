@@ -90,3 +90,7 @@ touch `data/` and do not use the net.
 - The size of uploaded files is not limited.
 - The button "Zagraj w puzzle" (play a puzzle) opens `/puzzle/` at the same address. That is a separate game,
   [gemGreg/Puzzle](https://github.com/gemGreg/Puzzle); the Kapsle server does not serve it.
+
+## Licence
+
+[MIT](LICENSE)
