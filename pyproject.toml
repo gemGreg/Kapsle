@@ -12,3 +12,15 @@ dependencies = [
 
 [tool.uv]
 package = false
+default-groups = []  # `uv run` on a server installs no test tools
+
+[dependency-groups]
+dev = [
+    "httpx2>=2.14.0",
+    "playwright>=1.63",
+    "pytest>=8",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+tmp_path_retention_policy = "failed"
