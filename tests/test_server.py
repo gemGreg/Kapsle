@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import sqlite3
+import subprocess
+import sys
 import zipfile
 from datetime import datetime, timedelta
 
@@ -220,3 +224,16 @@ def test_backup_holds_everything_and_old_ones_go(client, app_server, tmp_path):
     with sqlite3.connect(tmp_path / "kapsle.db") as conn:
         assert conn.execute("SELECT tags_json FROM caps").fetchall() == [('["saved"]',)]
     conn.close()
+
+
+# --- faults that were there ------------------------------------------------------------------------------------------
+
+
+def test_folders_named_in_the_env_file_are_used(tmp_path, app_server):
+    """They used to be read before .env was, so only systemd's EnvironmentFile could set them."""
+    shutil.copy(app_server.__file__, tmp_path / "server.py")
+    (tmp_path / ".env").write_text(f"KAPSLE_DATA_DIR={tmp_path}/caps\nKAPSLE_BACKUP_DIR={tmp_path}/copies\n")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("KAPSLE_")}
+    code = "import server; print(server.DATA_DIR, server.BACKUP_DIR)"
+    out = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, env=env, capture_output=True, text=True, check=True)
+    assert out.stdout.split() == [f"{tmp_path}/caps", f"{tmp_path}/copies"]

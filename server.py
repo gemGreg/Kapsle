@@ -30,12 +30,6 @@ from google.oauth2 import id_token as google_id_token
 from pydantic import BaseModel
 
 BASE_DIR = Path(__file__).resolve().parent
-DATA_DIR = Path(os.environ.get("KAPSLE_DATA_DIR", BASE_DIR / "data")).resolve()
-MEDIA_DIR = (DATA_DIR / "media").resolve()
-BACKUP_DIR = Path(os.environ.get("KAPSLE_BACKUP_DIR", DATA_DIR / "backups")).resolve()
-DB_PATH = (DATA_DIR / "kapsle.db").resolve()
-SESSION_SECRET_PATH = (DATA_DIR / ".session_secret").resolve()
-INDEX_HTML_PATH = (BASE_DIR / "kapsle.html").resolve()
 
 
 def _load_dotenv(env_path: Path) -> None:
@@ -53,6 +47,14 @@ def _load_dotenv(env_path: Path) -> None:
 
 
 _load_dotenv(BASE_DIR / ".env")
+
+DATA_DIR = Path(os.environ.get("KAPSLE_DATA_DIR", BASE_DIR / "data")).resolve()
+MEDIA_DIR = (DATA_DIR / "media").resolve()
+BACKUP_DIR = Path(os.environ.get("KAPSLE_BACKUP_DIR", DATA_DIR / "backups")).resolve()
+DB_PATH = (DATA_DIR / "kapsle.db").resolve()
+SESSION_SECRET_PATH = (DATA_DIR / ".session_secret").resolve()
+INDEX_HTML_PATH = (BASE_DIR / "kapsle.html").resolve()
+
 
 def _parse_email_access_config(allowed_raw: str, admins_raw: str) -> dict[str, str]:
     """Parsuje konfigurację emaili z rolami (`email:admin` / `email:user` + opcjonalne ADMIN_EMAILS)."""
