@@ -100,3 +100,55 @@ def test_text_on_a_cap_becomes_a_tag(new_page, sheet):
     add_photos(page, sheet)
     cut_and_save(page)
     assert "lech" in {t for c in caps_of(page) for t in c["tags"]}
+
+
+# --- faults that were there ------------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def expired(new_page, sheet):
+    """Caps 1 to 5 on the server, other caps 1 to 5 in this browser, and a login that ends while the page is open."""
+    page = new_page(USER)
+    add_photos(page, sheet)
+    page.uncheck("#enableOcrCheckbox")
+    cut_and_save(page)
+    page.evaluate(
+        """async () => (await initLocalDexieDatabase()).caps.bulkAdd(
+            [1, 2, 3, 4, 5].map(n => ({ tags: ['local' + n], colors: [], notes: '', createdAt: n, updatedAt: n })))"""
+    )
+    page.expire = page.context.clear_cookies
+    yield page
+    assert [e for e in new_page.errors if "Sesja wygas" not in e] == []
+    new_page.errors.clear()
+
+
+LOCAL = """async () => (await (await initLocalDexieDatabase()).caps.toArray()).map(c => [c.id, c.tags[0], c.notes])"""
+UNTOUCHED = [[n, f"local{n}", ""] for n in range(1, 6)]
+
+
+def wait_for_local_mode(page):
+    page.wait_for_function("() => document.getElementById('authPanelRow').innerText.includes('Tryb lokalny')")
+
+
+def test_after_the_login_ends_delete_does_not_hit_other_caps(expired):
+    page = expired
+    page.click("#capGrid .cap-card[data-cap-id='2'] img")
+    page.expire()
+    page.click("text=Usuń zaznaczone")
+    wait_for_local_mode(page)
+    page.click("text=Usuń zaznaczone")
+    assert page.evaluate(LOCAL) == UNTOUCHED
+    page.wait_for_function("() => document.getElementById('capGrid').innerText.includes('local2')")
+    assert page.inner_text("#selectedCount") == "0"
+    assert "Sesja wygasła" in page.inner_text("#authInlineError")
+
+
+def test_after_the_login_ends_an_open_cap_is_not_saved_over_another(expired):
+    page = expired
+    page.click("#capGrid .cap-card[data-cap-id='2'] .zoom-btn")
+    page.fill("#modalNotesInput", "from the server")
+    page.expire()
+    page.click("text=Zapisz zmiany")
+    wait_for_local_mode(page)
+    page.evaluate("() => saveCapModalChanges()")
+    assert page.evaluate(LOCAL) == UNTOUCHED
