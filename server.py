@@ -17,6 +17,8 @@ import urllib.error
 import urllib.request
 import uuid
 import zipfile
+import zlib
+from collections.abc import Iterator
 from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -413,24 +415,53 @@ def _safe_media_path(rel_path: str) -> Path | None:
     return candidate
 
 
-def _save_media_bytes(user_id: int, subdir: str, raw: bytes) -> tuple[str, str]:
+def remove_files_on_error() -> Iterator[list[str]]:
+    """Zależność FastAPI: gdy żądanie się nie powiedzie, pliki wpisane na tę listę są usuwane.
+
+    Po zapisie w bazie trzeba listę wyczyścić: błąd może przyjść jeszcze przy wysyłaniu odpowiedzi.
+    """
+    saved: list[str] = []
+    try:
+        yield saved
+    except BaseException:
+        for rel_path in saved:
+            _delete_media_file(rel_path)
+        raise
+
+
+def _int_or_400(value: Any, field: str) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise HTTPException(status_code=400, detail=f"Pole {field} nie jest liczbą: {str(value)[:40]!r}") from exc
+
+
+def _read_zip_member(zf: zipfile.ZipFile, name: str) -> bytes:
+    try:
+        return zf.read(name)
+    except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=f"Nie można odczytać pliku {name[:80]!r} z archiwum ZIP.") from exc
+
+
+def _save_media_bytes(user_id: int, subdir: str, raw: bytes, saved: list[str]) -> tuple[str, str]:
     detected_mime = _detect_image_mime(raw)
     ext = _ext_from_mime(detected_mime)
     rel_path = f"{user_id}/{subdir}/{uuid.uuid4().hex}{ext}"
     abs_path = (MEDIA_DIR / rel_path).resolve()
     abs_path.relative_to(MEDIA_DIR)
     abs_path.parent.mkdir(parents=True, exist_ok=True)
+    saved.append(rel_path)
     abs_path.write_bytes(raw)
     return rel_path, detected_mime
 
 
-def _save_uploaded_image(user_id: int, subdir: str, raw: bytes) -> tuple[str, str]:
+def _save_uploaded_image(user_id: int, subdir: str, raw: bytes, saved: list[str]) -> tuple[str, str]:
     if _detect_image_mime(raw) == UNKNOWN_MIME:
         raise HTTPException(
             status_code=400,
             detail="Plik nie jest obrazem w znanym formacie (JPEG, PNG, WebP, GIF, BMP, AVIF, HEIC).",
         )
-    return _save_media_bytes(user_id, subdir, raw)
+    return _save_media_bytes(user_id, subdir, raw, saved)
 
 
 def _delete_media_file(rel_path: str | None) -> None:
@@ -1285,6 +1316,7 @@ async def create_queue_items(
     thumbnails: list[UploadFile] | None = File(default=None),
     metadata: str = Form("[]"),
     user: dict[str, Any] = Depends(require_user),
+    saved: list[str] = Depends(remove_files_on_error),
 ) -> dict[str, Any]:
     try:
         meta_list = json.loads(metadata or "[]")
@@ -1309,7 +1341,7 @@ async def create_queue_items(
         meta = meta_list[idx] if idx < len(meta_list) and isinstance(meta_list[idx], dict) else {}
         display_name = str(meta.get("name") or upload.filename or f"zdjecie-{idx + 1}").strip()
         circles = _sanitize_queue_circles(meta.get("circles"))
-        rel_path, detected_mime = _save_uploaded_image(uid, "queue", raw)
+        rel_path, detected_mime = _save_uploaded_image(uid, "queue", raw, saved)
 
         thumb_rel_path: str | None = None
         thumb_mime: str | None = None
@@ -1319,7 +1351,7 @@ async def create_queue_items(
         if isinstance(thumb_idx, int) and 0 <= thumb_idx < len(thumb_bytes_list):
             t_raw = thumb_bytes_list[thumb_idx]
             if t_raw:
-                thumb_rel_path, thumb_mime = _save_uploaded_image(uid, "queue_thumbs", t_raw)
+                thumb_rel_path, thumb_mime = _save_uploaded_image(uid, "queue_thumbs", t_raw, saved)
 
         staged_files.append(
             {
@@ -1363,12 +1395,14 @@ async def create_queue_items(
             row = conn.execute("SELECT * FROM queue_items WHERE id = ?", (int(cur.lastrowid),)).fetchone()
             created_items.append(_serialize_queue_item(row))
 
+    saved.clear()
     return {"items": created_items}
 
 
 def _save_queue_item_thumbnail(
     item_id: int,
     t_raw: bytes,
+    saved: list[str],
     required_owner_id: int | None = None,
     image_url_prefix: str = "/api/media/queue",
 ) -> dict[str, Any]:
@@ -1391,13 +1425,14 @@ def _save_queue_item_thumbnail(
 
         owner_uid = int(row["user_id"])
         old_thumb_path = row["thumb_path"]
-        new_thumb_path, new_thumb_mime = _save_uploaded_image(owner_uid, "queue_thumbs", t_raw)
+        new_thumb_path, new_thumb_mime = _save_uploaded_image(owner_uid, "queue_thumbs", t_raw, saved)
         now = _now_ms()
         conn.execute(
             "UPDATE queue_items SET thumb_path = ?, thumb_mime = ?, updated_at = ? WHERE id = ?",
             (new_thumb_path, new_thumb_mime, now, item_id),
         )
         updated = conn.execute("SELECT * FROM queue_items WHERE id = ?", (item_id,)).fetchone()
+    saved.clear()
     if old_thumb_path and old_thumb_path != new_thumb_path:
         _delete_media_file(old_thumb_path)
     return _serialize_queue_item(updated, image_url_prefix=image_url_prefix)
@@ -1408,11 +1443,13 @@ async def upload_queue_item_thumbnail(
     item_id: int,
     thumbnail: UploadFile = File(...),
     user: dict[str, Any] = Depends(require_user),
+    saved: list[str] = Depends(remove_files_on_error),
 ) -> dict[str, Any]:
     t_raw = await thumbnail.read()
     return _save_queue_item_thumbnail(
         item_id,
         t_raw,
+        saved,
         required_owner_id=user["id"],
         image_url_prefix="/api/media/queue",
     )
@@ -1423,11 +1460,13 @@ async def admin_upload_queue_item_thumbnail(
     item_id: int,
     thumbnail: UploadFile = File(...),
     admin: dict[str, Any] = Depends(require_admin),
+    saved: list[str] = Depends(remove_files_on_error),
 ) -> dict[str, Any]:
     t_raw = await thumbnail.read()
     return _save_queue_item_thumbnail(
         item_id,
         t_raw,
+        saved,
         required_owner_id=None,
         image_url_prefix="/api/admin/media/queue",
     )
@@ -1484,7 +1523,11 @@ def update_queue_item(
 
 
 @app.post("/api/queue/items/{item_id}/ensure-source")
-def ensure_queue_item_source_image(item_id: int, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+def ensure_queue_item_source_image(
+    item_id: int,
+    user: dict[str, Any] = Depends(require_user),
+    saved: list[str] = Depends(remove_files_on_error),
+) -> dict[str, Any]:
     uid = user["id"]
     now = _now_ms()
     with _db_lock, get_db() as conn:
@@ -1504,7 +1547,7 @@ def ensure_queue_item_source_image(item_id: int, user: dict[str, Any] = Depends(
         if not abs_path or not abs_path.is_file():
             raise HTTPException(status_code=404, detail="Plik obrazu kolejki nie istnieje.")
         raw = abs_path.read_bytes()
-        rel_path, detected_mime = _save_media_bytes(uid, "sources", raw)
+        rel_path, detected_mime = _save_media_bytes(uid, "sources", raw, saved)
         cur = conn.execute(
             "INSERT INTO source_images (user_id, name, mime_type, size, file_path, created_at) VALUES (?, ?, ?, ?, ?, ?)",
             (uid, q_row["name"] or "obraz-zrodlowy", detected_mime, len(raw), rel_path, now),
@@ -1515,6 +1558,7 @@ def ensure_queue_item_source_image(item_id: int, user: dict[str, Any] = Depends(
             (src_id, now, item_id, uid),
         )
         src_row = conn.execute("SELECT * FROM source_images WHERE id = ?", (src_id,)).fetchone()
+    saved.clear()
     return {"sourceImage": _serialize_source_image(src_row)}
 
 
@@ -1603,6 +1647,7 @@ async def create_source_image(
     name: str = Form(""),
     createdAt: int | None = Form(None),
     user: dict[str, Any] = Depends(require_user),
+    saved: list[str] = Depends(remove_files_on_error),
 ) -> dict[str, Any]:
     raw = await file.read()
     if not raw:
@@ -1610,7 +1655,7 @@ async def create_source_image(
 
     uid = user["id"]
     display_name = (name or file.filename or "source-image").strip()
-    rel_path, detected_mime = _save_uploaded_image(uid, "sources", raw)
+    rel_path, detected_mime = _save_uploaded_image(uid, "sources", raw, saved)
     created_ms = createdAt if createdAt is not None else _now_ms()
 
     with _db_lock, get_db() as conn:
@@ -1620,6 +1665,7 @@ async def create_source_image(
         )
         new_id = int(cur.lastrowid)
         row = conn.execute("SELECT * FROM source_images WHERE id = ?", (new_id,)).fetchone()
+    saved.clear()
     return _serialize_source_image(row)
 
 
@@ -1652,6 +1698,7 @@ def delete_source_image(source_id: int, user: dict[str, Any] = Depends(require_u
 def _validate_user_fk(conn: sqlite3.Connection, table: str, row_id: int | None, user_id: int) -> int | None:
     if row_id is None:
         return None
+    row_id = _int_or_400(row_id, "id")
     row = conn.execute(f"SELECT id FROM {table} WHERE id = ? AND user_id = ?", (row_id, user_id)).fetchone()
     return int(row["id"]) if row else None
 
@@ -1661,13 +1708,14 @@ async def create_caps_batch(
     metadata: str = Form(...),
     images: list[UploadFile] = File(default=[]),
     user: dict[str, Any] = Depends(require_user),
+    saved: list[str] = Depends(remove_files_on_error),
 ) -> dict[str, Any]:
     try:
         items = json.loads(metadata)
     except json.JSONDecodeError as exc:
         raise HTTPException(status_code=400, detail=f"Nieprawidłowy JSON metadanych: {exc}") from exc
-    if not isinstance(items, list):
-        raise HTTPException(status_code=400, detail="Metadane muszą być listą.")
+    if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+        raise HTTPException(status_code=400, detail="Metadane muszą być listą obiektów.")
 
     uid = user["id"]
     now = _now_ms()
@@ -1675,17 +1723,19 @@ async def create_caps_batch(
 
     for idx, item in enumerate(items):
         file_idx = item.get("fileIndex")
-        if file_idx is not None and 0 <= int(file_idx) < len(images):
-            upload = images[int(file_idx)]
+        if file_idx is not None:
+            file_idx = _int_or_400(file_idx, "fileIndex")
+        if file_idx is not None and 0 <= file_idx < len(images):
+            upload = images[file_idx]
             raw = await upload.read()
             if raw:
-                saved_files.append(_save_uploaded_image(uid, "caps", raw))
+                saved_files.append(_save_uploaded_image(uid, "caps", raw, saved))
             else:
                 saved_files.append(None)
         elif idx < len(images) and item.get("hasImage", True):
             raw = await images[idx].read()
             if raw:
-                saved_files.append(_save_uploaded_image(uid, "caps", raw))
+                saved_files.append(_save_uploaded_image(uid, "caps", raw, saved))
             else:
                 saved_files.append(None)
         else:
@@ -1700,8 +1750,8 @@ async def create_caps_batch(
             src_id = _validate_user_fk(conn, "source_images", item.get("sourceImageId"), uid)
             box_id = _validate_user_fk(conn, "boxes", item.get("boxId"), uid)
             box_tab = _normalize_box_tab(item.get("boxTab"))
-            created_ms = int(item.get("createdAt") or now)
-            updated_ms = int(item.get("updatedAt") or created_ms)
+            created_ms = _int_or_400(item.get("createdAt") or now, "createdAt")
+            updated_ms = _int_or_400(item.get("updatedAt") or created_ms, "updatedAt")
 
             cur = conn.execute(
                 """
@@ -1730,6 +1780,7 @@ async def create_caps_batch(
             row = conn.execute("SELECT * FROM caps WHERE id = ?", (int(cur.lastrowid),)).fetchone()
             created_caps.append(_serialize_cap(row))
 
+    saved.clear()
     return {"caps": created_caps}
 
 
@@ -2104,6 +2155,7 @@ async def import_zip(
     file: UploadFile = File(...),
     mode: str = Query("replace", pattern="^(replace|merge)$"),
     user: dict[str, Any] = Depends(require_user),
+    saved: list[str] = Depends(remove_files_on_error),
 ) -> dict[str, Any]:
     raw_zip = await file.read()
     try:
@@ -2139,8 +2191,8 @@ async def import_zip(
             member_name = zip_members.get(norm_path) or zip_members.get(f"source-images/{norm_path}")
             if not member_name:
                 continue
-            raw = zf.read(member_name)
-            rel_path, detected_mime = _save_media_bytes(uid, "sources", raw)
+            raw = _read_zip_member(zf, member_name)
+            rel_path, detected_mime = _save_media_bytes(uid, "sources", raw, saved)
             idx = len(prepared_sources)
             prepared_sources.append(
                 {
@@ -2148,13 +2200,13 @@ async def import_zip(
                     "mime_type": detected_mime,
                     "size": len(raw),
                     "file_path": rel_path,
-                    "created_at": int(s_item.get("createdAt") or now),
+                    "created_at": _int_or_400(s_item.get("createdAt") or now, "createdAt"),
                 }
             )
             zip_path_to_src_idx[norm_path] = idx
 
         prepared_boxes: list[dict[str, Any]] = []
-        old_box_id_to_idx: dict[Any, int] = {}
+        old_box_id_to_idx: dict[str, int] = {}
         for b_item in box_records:
             if not isinstance(b_item, dict):
                 continue
@@ -2162,16 +2214,16 @@ async def import_zip(
             if not name:
                 continue
             idx = len(prepared_boxes)
-            created_ms = int(b_item.get("createdAt") or now)
+            created_ms = _int_or_400(b_item.get("createdAt") or now, "createdAt")
             prepared_boxes.append(
                 {
                     "name": name,
                     "created_at": created_ms,
-                    "updated_at": int(b_item.get("updatedAt") or created_ms),
+                    "updated_at": _int_or_400(b_item.get("updatedAt") or created_ms, "updatedAt"),
                 }
             )
             if b_item.get("id") is not None:
-                old_box_id_to_idx[b_item["id"]] = idx
+                old_box_id_to_idx[str(b_item["id"])] = idx
 
         prepared_caps: list[dict[str, Any]] = []
         for c_item in cap_records:
@@ -2183,13 +2235,13 @@ async def import_zip(
                 norm_cap_path = str(c_item["imageFile"]).replace("\\", "/").lstrip("/")
                 member_name = zip_members.get(norm_cap_path) or zip_members.get(f"caps/{norm_cap_path}")
                 if member_name:
-                    raw_cap = zf.read(member_name)
+                    raw_cap = _read_zip_member(zf, member_name)
                     if raw_cap:
-                        img_path, img_mime = _save_media_bytes(uid, "caps", raw_cap)
+                        img_path, img_mime = _save_media_bytes(uid, "caps", raw_cap, saved)
             elif isinstance(c_item.get("image"), str) and c_item["image"].startswith("data:"):
                 decoded = _decode_data_url(c_item["image"])
                 if decoded:
-                    img_path, img_mime = _save_media_bytes(uid, "caps", decoded[0])
+                    img_path, img_mime = _save_media_bytes(uid, "caps", decoded[0], saved)
 
             src_idx = None
             if c_item.get("sourceImageFile"):
@@ -2199,9 +2251,9 @@ async def import_zip(
                 elif f"source-images/{norm_src}" in zip_path_to_src_idx:
                     src_idx = zip_path_to_src_idx[f"source-images/{norm_src}"]
 
-            box_idx = old_box_id_to_idx.get(c_item.get("boxId")) if c_item.get("boxId") is not None else None
+            box_idx = old_box_id_to_idx.get(str(c_item["boxId"])) if c_item.get("boxId") is not None else None
             raw_colors = c_item.get("colors") if isinstance(c_item.get("colors"), list) else c_item.get("color", [])
-            created_ms = int(c_item.get("createdAt") or now)
+            created_ms = _int_or_400(c_item.get("createdAt") or now, "createdAt")
 
             prepared_caps.append(
                 {
@@ -2216,7 +2268,7 @@ async def import_zip(
                     "box_idx": box_idx,
                     "box_tab": _normalize_box_tab(c_item.get("boxTab")),
                     "created_at": created_ms,
-                    "updated_at": int(c_item.get("updatedAt") or created_ms),
+                    "updated_at": _int_or_400(c_item.get("updatedAt") or created_ms, "updatedAt"),
                 }
             )
 
@@ -2280,6 +2332,7 @@ async def import_zip(
                 ),
             )
 
+    saved.clear()
     for rel_path in old_files_to_remove:
         _delete_media_file(rel_path)
 
