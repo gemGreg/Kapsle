@@ -4740,8 +4740,10 @@
     const scaleFactor = getCircleScaleFactor();
     for (let i = 0; i < contours.size(); i++) {
       let cnt = contours.get(i);
-      if (cv.contourArea(cnt) < 120) continue;
-      let circle = cv.minEnclosingCircle(cnt);
+      const isTooSmall = cv.contourArea(cnt) < 120;
+      let circle = isTooSmall ? null : cv.minEnclosingCircle(cnt);
+      cnt.delete();
+      if (isTooSmall) continue;
       const baseR = Math.max(MIN_CIRCLE_RADIUS, circle.radius * CIRCLE_RADIUS_SCALE);
       candidates.push({
         x: circle.center.x,
