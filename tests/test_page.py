@@ -152,3 +152,19 @@ def test_after_the_login_ends_an_open_cap_is_not_saved_over_another(expired):
     wait_for_local_mode(page)
     page.evaluate("() => saveCapModalChanges()")
     assert page.evaluate(LOCAL) == UNTOUCHED
+
+
+def test_finding_caps_gives_its_memory_back(new_page, browser):
+    """The small cap is one that detection leaves out: it goes another way through the loop."""
+    page = new_page()
+    add_photos(page, draw(browser, [*CAPS, (1040, 700, 65, "#c81e1e", "#ffffff", "")]))
+    seen, kept, circles = page.evaluate(
+        """() => {
+            const seen = [], get = cv.MatVector.prototype.get;
+            cv.MatVector.prototype.get = function (i) { const m = get.call(this, i); seen.push(m); return m; };
+            const circles = detectCirclesFromCanvas(cleanCanvas, getSensitivityValue());
+            cv.MatVector.prototype.get = get;
+            return [seen.length, seen.filter(m => !m.isDeleted()).length, circles.length];
+        }"""
+    )
+    assert (seen, kept, circles) == (6, 0, 5)
