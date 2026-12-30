@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
@@ -227,6 +228,72 @@ def test_backup_holds_everything_and_old_ones_go(client, app_server, tmp_path):
 
 
 # --- faults that were there ------------------------------------------------------------------------------------------
+
+
+HTML = b"<script>alert(document.domain)</script>"
+SVG = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
+
+
+@pytest.mark.parametrize(("raw", "mime"), [(HTML, "text/html"), (SVG, "image/svg+xml"), (HTML, "image/png")])
+def test_only_pictures_are_taken(client, app_server, raw, mime):
+    """An upload used to keep the type its sender gave it, and was served as that: a page on the app's own address."""
+    login(client, USER)
+    item = add_photo(client)
+    before = media_files(app_server)
+    file = ("x.png", raw, mime)
+    answers = [
+        client.post("/api/caps/batch", data={"metadata": '[{"fileIndex": 0}]'}, files=[("images", file)]),
+        client.post("/api/queue/items", data={"metadata": "[]"}, files=[("images", file)]),
+        client.post("/api/source-images", files={"file": file}),
+        client.post(f"/api/queue/items/{item['id']}/thumbnail", files={"thumbnail": file}),
+    ]
+    assert [a.status_code for a in answers] == [400] * 4
+    assert media_files(app_server) == before
+
+
+@pytest.mark.parametrize(
+    ("raw", "mime"),
+    [
+        (JPEG, "image/jpeg"),
+        (PNG, "image/png"),
+        (WEBP, "image/webp"),
+        (b"GIF89a....", "image/gif"),
+        (b"BM\x00\x00\x00\x00....", "image/bmp"),
+        (b"\x00\x00\x00\x1cftypavif\x00\x00\x00\x00", "image/avif"),
+        (b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00", "image/heic"),
+        (b"\x00\x00\x00\x18ftypmif1\x00\x00\x00\x00", "image/heif"),
+    ],
+)
+def test_pictures_of_phones_and_browsers_are_taken(client, raw, mime):
+    login(client, USER)
+    item = add_photo(client, image=raw, mime="application/octet-stream")
+    res = client.get(item["url"])
+    assert (res.content, res.headers["content-type"]) == (raw, mime)
+    assert res.headers["x-content-type-options"] == "nosniff"
+
+
+def test_a_page_stored_before_is_handed_out_as_a_download(client, app_server):
+    login(client, USER)
+    (cap,) = add_caps(client, {})
+    with app_server.get_db() as conn:
+        conn.execute("UPDATE caps SET image_mime = 'text/html'")
+    res = client.get(cap["imageUrl"])
+    assert res.headers["content-type"] == "application/octet-stream"
+    assert res.headers["content-disposition"].startswith("attachment")
+
+
+def test_a_page_in_a_zip_is_kept_but_never_shown(client):
+    """A restore is not refused for one odd file; the file comes back as a download."""
+    login(client, USER)
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("caps/page.webp", HTML)
+        zf.writestr("metadata.json", json.dumps({"caps": [{"imageFile": "caps/page.webp"}]}))
+    res = client.post("/api/import-zip", files={"file": ("k.zip", archive.getvalue(), "application/zip")})
+    assert res.status_code == 200
+    (cap,) = client.get("/api/state").json()["caps"]
+    res = client.get(cap["imageUrl"])
+    assert (res.content, res.headers["content-type"]) == (HTML, "application/octet-stream")
 
 
 def test_folders_named_in_the_env_file_are_used(tmp_path, app_server):

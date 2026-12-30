@@ -361,38 +361,45 @@ def _is_https_request(request: Request) -> bool:
     return request.url.scheme == "https" or proto == "https"
 
 
-def _detect_image_mime(raw: bytes, fallback_mime: str = "image/webp", filename: str | None = None) -> str:
-    if len(raw) >= 3 and raw[:3] == b"\xff\xd8\xff":
+IMAGE_EXTENSIONS = {
+    "image/jpeg": ".jpg",
+    "image/png": ".png",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
+    "image/bmp": ".bmp",
+    "image/avif": ".avif",
+    "image/heic": ".heic",
+    "image/heif": ".heif",
+}
+# Typ dla plików, których nie rozpoznano jako obraz: przeglądarka je pobiera, zamiast otwierać jako stronę.
+UNKNOWN_MIME = "application/octet-stream"
+
+
+def _detect_image_mime(raw: bytes) -> str:
+    """Rozpoznaje obraz po jego pierwszych bajtach; typ i nazwa podane przez nadawcę nic nie znaczą."""
+    if raw[:3] == b"\xff\xd8\xff":
         return "image/jpeg"
-    if len(raw) >= 4 and raw[:4] == b"\x89PNG":
+    if raw[:4] == b"\x89PNG":
         return "image/png"
-    if len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+    if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
         return "image/webp"
-    if len(raw) >= 4 and raw[:4] == b"GIF8":
+    if raw[:4] == b"GIF8":
         return "image/gif"
-    lower = (filename or "").lower()
-    if lower.endswith(".png"):
-        return "image/png"
-    if lower.endswith(".jpg") or lower.endswith(".jpeg"):
-        return "image/jpeg"
-    if lower.endswith(".webp"):
-        return "image/webp"
-    if lower.endswith(".gif"):
-        return "image/gif"
-    return fallback_mime or "image/webp"
+    if raw[:2] == b"BM":
+        return "image/bmp"
+    if raw[4:8] == b"ftyp":
+        brands = raw[8:40]
+        if b"avif" in brands or b"avis" in brands:
+            return "image/avif"
+        if brands[:3] in (b"hei", b"hev"):
+            return "image/heic"
+        if brands[:4] in (b"mif1", b"msf1"):
+            return "image/heif"
+    return UNKNOWN_MIME
 
 
 def _ext_from_mime(mime: str) -> str:
-    m = (mime or "").lower()
-    if "png" in m:
-        return ".png"
-    if "jpeg" in m or "jpg" in m:
-        return ".jpg"
-    if "gif" in m:
-        return ".gif"
-    if "webp" in m:
-        return ".webp"
-    return ".bin"
+    return IMAGE_EXTENSIONS.get(mime, ".bin")
 
 
 def _safe_media_path(rel_path: str) -> Path | None:
@@ -406,8 +413,8 @@ def _safe_media_path(rel_path: str) -> Path | None:
     return candidate
 
 
-def _save_media_bytes(user_id: int, subdir: str, raw: bytes, mime_type: str) -> tuple[str, str]:
-    detected_mime = _detect_image_mime(raw, fallback_mime=mime_type)
+def _save_media_bytes(user_id: int, subdir: str, raw: bytes) -> tuple[str, str]:
+    detected_mime = _detect_image_mime(raw)
     ext = _ext_from_mime(detected_mime)
     rel_path = f"{user_id}/{subdir}/{uuid.uuid4().hex}{ext}"
     abs_path = (MEDIA_DIR / rel_path).resolve()
@@ -415,6 +422,15 @@ def _save_media_bytes(user_id: int, subdir: str, raw: bytes, mime_type: str) -> 
     abs_path.parent.mkdir(parents=True, exist_ok=True)
     abs_path.write_bytes(raw)
     return rel_path, detected_mime
+
+
+def _save_uploaded_image(user_id: int, subdir: str, raw: bytes) -> tuple[str, str]:
+    if _detect_image_mime(raw) == UNKNOWN_MIME:
+        raise HTTPException(
+            status_code=400,
+            detail="Plik nie jest obrazem w znanym formacie (JPEG, PNG, WebP, GIF, BMP, AVIF, HEIC).",
+        )
+    return _save_media_bytes(user_id, subdir, raw)
 
 
 def _delete_media_file(rel_path: str | None) -> None:
@@ -1015,11 +1031,12 @@ def _media_file_response(
     abs_path = _safe_media_path(rel_path)
     if not abs_path or not abs_path.is_file():
         raise HTTPException(status_code=404, detail=missing_file_detail)
-    return FileResponse(
-        abs_path,
-        media_type=mime_type or fallback_mime,
-        headers={"Cache-Control": "private, max-age=86400"},
-    )
+    media_type = mime_type or fallback_mime
+    headers = {"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"}
+    if media_type not in IMAGE_EXTENSIONS:
+        media_type = UNKNOWN_MIME
+        headers["Content-Disposition"] = "attachment"
+    return FileResponse(abs_path, media_type=media_type, headers=headers)
 
 
 def _cap_image_file_response(row: sqlite3.Row | None) -> FileResponse:
@@ -1276,11 +1293,10 @@ async def create_queue_items(
     if not isinstance(meta_list, list):
         meta_list = []
 
-    thumb_bytes_list: list[tuple[bytes, str]] = []
+    thumb_bytes_list: list[bytes] = []
     if thumbnails:
         for t_upload in thumbnails:
-            t_raw = await t_upload.read()
-            thumb_bytes_list.append((t_raw, t_upload.content_type or "image/webp"))
+            thumb_bytes_list.append(await t_upload.read())
 
     uid = user["id"]
     now = _now_ms()
@@ -1293,7 +1309,7 @@ async def create_queue_items(
         meta = meta_list[idx] if idx < len(meta_list) and isinstance(meta_list[idx], dict) else {}
         display_name = str(meta.get("name") or upload.filename or f"zdjecie-{idx + 1}").strip()
         circles = _sanitize_queue_circles(meta.get("circles"))
-        rel_path, detected_mime = _save_media_bytes(uid, "queue", raw, upload.content_type or "image/jpeg")
+        rel_path, detected_mime = _save_uploaded_image(uid, "queue", raw)
 
         thumb_rel_path: str | None = None
         thumb_mime: str | None = None
@@ -1301,9 +1317,9 @@ async def create_queue_items(
         if thumb_idx is None and idx < len(thumb_bytes_list):
             thumb_idx = idx
         if isinstance(thumb_idx, int) and 0 <= thumb_idx < len(thumb_bytes_list):
-            t_raw, t_ct = thumb_bytes_list[thumb_idx]
+            t_raw = thumb_bytes_list[thumb_idx]
             if t_raw:
-                thumb_rel_path, thumb_mime = _save_media_bytes(uid, "queue_thumbs", t_raw, t_ct)
+                thumb_rel_path, thumb_mime = _save_uploaded_image(uid, "queue_thumbs", t_raw)
 
         staged_files.append(
             {
@@ -1353,7 +1369,6 @@ async def create_queue_items(
 def _save_queue_item_thumbnail(
     item_id: int,
     t_raw: bytes,
-    content_type: str,
     required_owner_id: int | None = None,
     image_url_prefix: str = "/api/media/queue",
 ) -> dict[str, Any]:
@@ -1376,9 +1391,7 @@ def _save_queue_item_thumbnail(
 
         owner_uid = int(row["user_id"])
         old_thumb_path = row["thumb_path"]
-        new_thumb_path, new_thumb_mime = _save_media_bytes(
-            owner_uid, "queue_thumbs", t_raw, content_type or "image/webp"
-        )
+        new_thumb_path, new_thumb_mime = _save_uploaded_image(owner_uid, "queue_thumbs", t_raw)
         now = _now_ms()
         conn.execute(
             "UPDATE queue_items SET thumb_path = ?, thumb_mime = ?, updated_at = ? WHERE id = ?",
@@ -1400,7 +1413,6 @@ async def upload_queue_item_thumbnail(
     return _save_queue_item_thumbnail(
         item_id,
         t_raw,
-        thumbnail.content_type or "image/webp",
         required_owner_id=user["id"],
         image_url_prefix="/api/media/queue",
     )
@@ -1416,7 +1428,6 @@ async def admin_upload_queue_item_thumbnail(
     return _save_queue_item_thumbnail(
         item_id,
         t_raw,
-        thumbnail.content_type or "image/webp",
         required_owner_id=None,
         image_url_prefix="/api/admin/media/queue",
     )
@@ -1493,7 +1504,7 @@ def ensure_queue_item_source_image(item_id: int, user: dict[str, Any] = Depends(
         if not abs_path or not abs_path.is_file():
             raise HTTPException(status_code=404, detail="Plik obrazu kolejki nie istnieje.")
         raw = abs_path.read_bytes()
-        rel_path, detected_mime = _save_media_bytes(uid, "sources", raw, q_row["mime_type"] or "image/jpeg")
+        rel_path, detected_mime = _save_media_bytes(uid, "sources", raw)
         cur = conn.execute(
             "INSERT INTO source_images (user_id, name, mime_type, size, file_path, created_at) VALUES (?, ?, ?, ?, ?, ?)",
             (uid, q_row["name"] or "obraz-zrodlowy", detected_mime, len(raw), rel_path, now),
@@ -1599,7 +1610,7 @@ async def create_source_image(
 
     uid = user["id"]
     display_name = (name or file.filename or "source-image").strip()
-    rel_path, detected_mime = _save_media_bytes(uid, "sources", raw, file.content_type or "image/jpeg")
+    rel_path, detected_mime = _save_uploaded_image(uid, "sources", raw)
     created_ms = createdAt if createdAt is not None else _now_ms()
 
     with _db_lock, get_db() as conn:
@@ -1668,13 +1679,13 @@ async def create_caps_batch(
             upload = images[int(file_idx)]
             raw = await upload.read()
             if raw:
-                saved_files.append(_save_media_bytes(uid, "caps", raw, upload.content_type or "image/webp"))
+                saved_files.append(_save_uploaded_image(uid, "caps", raw))
             else:
                 saved_files.append(None)
         elif idx < len(images) and item.get("hasImage", True):
             raw = await images[idx].read()
             if raw:
-                saved_files.append(_save_media_bytes(uid, "caps", raw, images[idx].content_type or "image/webp"))
+                saved_files.append(_save_uploaded_image(uid, "caps", raw))
             else:
                 saved_files.append(None)
         else:
@@ -2021,7 +2032,7 @@ def export_zip(user: dict[str, Any] = Depends(require_user)) -> StreamingRespons
             if not abs_path or not abs_path.is_file():
                 continue
             raw = abs_path.read_bytes()
-            mime = _detect_image_mime(raw, fallback_mime=s["mime_type"] or "image/jpeg", filename=s["name"])
+            mime = _detect_image_mime(raw)
             ext = _ext_from_mime(mime).lstrip(".")
             rel_zip = f"source-images/src-{idx:04d}.{ext}"
             zf.writestr(rel_zip, raw)
@@ -2044,7 +2055,7 @@ def export_zip(user: dict[str, Any] = Depends(require_user)) -> StreamingRespons
                 abs_cap = _safe_media_path(c["image_path"])
                 if abs_cap and abs_cap.is_file():
                     raw = abs_cap.read_bytes()
-                    mime = _detect_image_mime(raw, fallback_mime=c["image_mime"] or "image/webp")
+                    mime = _detect_image_mime(raw)
                     ext = _ext_from_mime(mime).lstrip(".")
                     image_file = f"caps/cap-{idx:04d}.{ext}"
                     zf.writestr(image_file, raw)
@@ -2129,8 +2140,7 @@ async def import_zip(
             if not member_name:
                 continue
             raw = zf.read(member_name)
-            fallback_mime = s_item.get("mimeType") or "image/jpeg"
-            rel_path, detected_mime = _save_media_bytes(uid, "sources", raw, fallback_mime)
+            rel_path, detected_mime = _save_media_bytes(uid, "sources", raw)
             idx = len(prepared_sources)
             prepared_sources.append(
                 {
@@ -2175,11 +2185,11 @@ async def import_zip(
                 if member_name:
                     raw_cap = zf.read(member_name)
                     if raw_cap:
-                        img_path, img_mime = _save_media_bytes(uid, "caps", raw_cap, "image/webp")
+                        img_path, img_mime = _save_media_bytes(uid, "caps", raw_cap)
             elif isinstance(c_item.get("image"), str) and c_item["image"].startswith("data:"):
                 decoded = _decode_data_url(c_item["image"])
                 if decoded:
-                    img_path, img_mime = _save_media_bytes(uid, "caps", decoded[0], decoded[1])
+                    img_path, img_mime = _save_media_bytes(uid, "caps", decoded[0])
 
             src_idx = None
             if c_item.get("sourceImageFile"):
