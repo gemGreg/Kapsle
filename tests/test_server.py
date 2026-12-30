@@ -304,3 +304,85 @@ def test_folders_named_in_the_env_file_are_used(tmp_path, app_server):
     code = "import server; print(server.DATA_DIR, server.BACKUP_DIR)"
     out = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, env=env, capture_output=True, text=True, check=True)
     assert out.stdout.split() == [f"{tmp_path}/caps", f"{tmp_path}/copies"]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "text",
+        {"fileIndex": "x"},
+        {"createdAt": "yesterday"},
+        {"boxId": {"a": 1}},
+    ],
+)
+def test_a_batch_with_bad_metadata_leaves_nothing_behind(client, app_server, bad):
+    login(client, USER)
+    res = client.post(
+        "/api/caps/batch",
+        data={"metadata": json.dumps([{"fileIndex": 0}, bad])},
+        files=[("images", ("a.webp", WEBP, "image/webp")), ("images", ("b.webp", WEBP, "image/webp"))],
+    )
+    assert res.status_code == 400
+    assert client.get("/api/state").json()["caps"] == []
+    assert media_files(app_server) == []
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"imageFile": "caps/a.webp", "createdAt": "yesterday"},
+        {"imageFile": "caps/broken.webp"},
+    ],
+)
+def test_a_bad_zip_changes_nothing(client, app_server, bad):
+    login(client, USER)
+    add_caps(client, {"tags": ["old"]})
+    before = media_files(app_server)
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("caps/a.webp", WEBP)
+        zf.writestr("caps/broken.webp", b"RIFF" + b"to be broken")
+        zf.writestr("metadata.json", json.dumps({"caps": [{"imageFile": "caps/a.webp"}, bad]}))
+    raw = archive.getvalue().replace(b"to be broken", b"is broken...")
+    res = client.post("/api/import-zip?mode=replace", files={"file": ("k.zip", raw, "application/zip")})
+    assert res.status_code == 400
+    assert [c["tags"] for c in client.get("/api/state").json()["caps"]] == [["old"]]
+    assert media_files(app_server) == before
+
+
+def test_files_stay_when_only_the_answer_is_lost(client, app_server):
+    """The caps are in the database by then: cleaning up after a lost connection would take their pictures away."""
+    login(client, USER)
+    item = add_photo(client)
+
+    async def drops_the_answer(scope, receive, send):
+        async def lost(message):
+            raise OSError("connection lost")
+
+        await app_server.app(scope, receive, lost if scope["type"] == "http" else send)
+
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("caps/a.webp", WEBP)
+        zf.writestr("metadata.json", json.dumps({"caps": [{"imageFile": "caps/a.webp"}]}))
+    unlucky = TestClient(drops_the_answer, raise_server_exceptions=False, cookies=client.cookies)
+    image = ("a.webp", WEBP, "image/webp")
+    for url, sent in (
+        ("/api/caps/batch", {"data": {"metadata": '[{"fileIndex": 0}]'}, "files": [("images", image)]}),
+        ("/api/queue/items", {"data": {"metadata": "[]"}, "files": [("images", image)]}),
+        ("/api/source-images", {"files": {"file": image}}),
+        (f"/api/queue/items/{item['id']}/thumbnail", {"files": {"thumbnail": image}}),
+        (f"/api/queue/items/{item['id']}/ensure-source", {}),
+        ("/api/import-zip?mode=merge", {"files": {"file": ("k.zip", archive.getvalue(), "application/zip")}}),
+    ):
+        try:
+            unlucky.post(url, **sent)
+        except OSError:
+            pass
+
+    state = client.get("/api/state").json()
+    assert (len(state["caps"]), len(state["queueItems"]), len(state["sourceImages"])) == (2, 2, 2)
+    urls = [c["imageUrl"] for c in state["caps"]] + [i["url"] for i in state["queueItems"] + state["sourceImages"]]
+    urls += [i["thumbUrl"] for i in state["queueItems"] if i["thumbUrl"]]
+    assert len(urls) == 7
+    assert [u for u in urls if client.get(u).status_code != 200] == []
