@@ -1,0 +1,222 @@
+"""The server through its HTTP interface, logged in through the real login route."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import zipfile
+from datetime import datetime, timedelta
+
+import pytest
+from conftest import ADMIN, OTHER, USER
+from fastapi.testclient import TestClient
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"png-body"
+JPEG = b"\xff\xd8\xff\xe0" + b"jpeg-body"
+WEBP = b"RIFF\x10\x00\x00\x00WEBP" + b"webp-body"
+
+
+@pytest.fixture
+def client(app_server):
+    with TestClient(app_server.app, raise_server_exceptions=False) as c:
+        yield c
+
+
+def login(client, email):
+    client.cookies.clear()
+    res = client.post("/api/auth/google", json={"credential": f"google-says:{email}"})
+    assert res.status_code == 200, res.text
+    return res.json()["user"]
+
+
+def add_caps(client, *caps, image=WEBP, mime="image/webp"):
+    """Each cap is a dict of metadata; every one gets the same picture."""
+    meta = [{"fileIndex": i, "hasImage": True, **cap} for i, cap in enumerate(caps)]
+    files = [("images", (f"cap{i}.webp", image, mime)) for i in range(len(caps))]
+    res = client.post("/api/caps/batch", data={"metadata": json.dumps(meta)}, files=files)
+    assert res.status_code == 200, res.text
+    return res.json()["caps"]
+
+
+def add_photo(client, name="sheet.jpg", image=JPEG, mime="image/jpeg", **meta):
+    res = client.post(
+        "/api/queue/items",
+        data={"metadata": json.dumps([{"name": name, **meta}])},
+        files=[("images", (name, image, mime))],
+    )
+    assert res.status_code == 200, res.text
+    return res.json()["items"][0]
+
+
+def media_files(app_server):
+    return sorted(p for p in app_server.MEDIA_DIR.rglob("*") if p.is_file())
+
+
+# --- login -----------------------------------------------------------------------------------------------------------
+
+
+def test_the_page_is_served(client):
+    res = client.get("/")
+    assert res.status_code == 200
+    assert "Katalog i Analizator Kapsli" in res.text
+
+
+@pytest.mark.parametrize(
+    ("method", "url"),
+    [
+        ("GET", "/api/state"),
+        ("GET", "/api/export-zip"),
+        ("GET", "/api/media/caps/1"),
+        ("POST", "/api/caps/bulk-delete"),
+        ("DELETE", "/api/queue/items"),
+        ("GET", "/api/admin/users"),
+    ],
+)
+def test_nothing_without_a_login(client, method, url):
+    assert client.request(method, url, json={"ids": [1]} if method == "POST" else None).status_code == 401
+
+
+@pytest.mark.parametrize(
+    ("credential", "status"),
+    [("forged", 401), ("google-says:stranger@example.com", 403), (f"google-says:unverified:{USER}", 403)],
+)
+def test_login_refuses(client, credential, status):
+    assert client.post("/api/auth/google", json={"credential": credential}).status_code == status
+    assert client.get("/api/auth/me").json()["authenticated"] is False
+
+
+def test_a_changed_session_cookie_is_no_login(client):
+    login(client, USER)
+    token = client.cookies["kapsle_session"]
+    client.cookies.clear()
+    client.cookies.set("kapsle_session", ("A" if token[0] != "A" else "B") + token[1:])
+    assert client.get("/api/state").status_code == 401
+
+
+def test_logout(client):
+    login(client, USER)
+    assert client.get("/api/state").status_code == 200
+    client.post("/api/auth/logout")
+    assert client.get("/api/state").status_code == 401
+
+
+# --- caps, boxes, queue ---------------------------------------------------------------------------------------------
+
+
+def test_a_cap_from_upload_to_delete(client, app_server):
+    login(client, USER)
+    (cap,) = add_caps(client, {"tags": ["Zywiec", "zywiec "], "colors": ["Czerwony/biały"], "ocrText": "ZYWIEC"})
+    assert cap["tags"] == ["zywiec"]
+    assert client.get(cap["imageUrl"]).content == WEBP
+
+    res = client.put(f"/api/caps/{cap['id']}", json={"notes": "z wymiany"})
+    assert (res.json()["notes"], res.json()["ocrText"]) == ("z wymiany", "ZYWIEC")
+
+    res = client.post("/api/caps/bulk-update", json={"ids": [cap["id"]], "op": "add_tags", "values": ["IPA"]})
+    assert res.json()["caps"][0]["tags"] == ["zywiec", "ipa"]
+
+    assert len(media_files(app_server)) == 1
+    assert client.post("/api/caps/bulk-delete", json={"ids": [cap["id"]]}).json() == {"deletedCount": 1}
+    assert client.get("/api/state").json()["caps"] == []
+    assert media_files(app_server) == []
+
+
+def test_one_user_never_reaches_the_caps_of_another(client):
+    login(client, OTHER)
+    (theirs,) = add_caps(client, {"tags": ["theirs"]})
+    box = client.post("/api/boxes", json={"name": "Theirs"}).json()
+
+    login(client, USER)
+    (mine,) = add_caps(client, {"boxId": box["id"]})
+    assert mine["boxId"] is None
+    assert client.get(theirs["imageUrl"]).status_code == 404
+    assert client.put(f"/api/caps/{theirs['id']}", json={"notes": "x"}).status_code == 404
+    assert client.put(f"/api/boxes/{box['id']}", json={"name": "x"}).status_code == 404
+    assert client.post("/api/caps/bulk-delete", json={"ids": [theirs["id"]]}).json() == {"deletedCount": 0}
+
+    login(client, OTHER)
+    assert [c["tags"] for c in client.get("/api/state").json()["caps"]] == [["theirs"]]
+
+
+def test_boxes(client):
+    login(client, USER)
+    box = client.post("/api/boxes", json={"name": "Polska"}).json()
+    assert client.post("/api/boxes", json={"name": " polska "}).status_code == 409
+    (cap,) = add_caps(client, {})
+    res = client.post(
+        "/api/caps/bulk-update", json={"ids": [cap["id"]], "op": "set_box", "boxId": box["id"], "boxTab": "2"}
+    )
+    assert (res.json()["caps"][0]["boxId"], res.json()["caps"][0]["boxTab"]) == (box["id"], "2")
+    client.delete(f"/api/boxes/{box['id']}")
+    (cap,) = client.get("/api/state").json()["caps"]
+    assert (cap["boxId"], cap["boxTab"]) == (None, "1")
+
+
+def test_a_queued_photo_with_cut_caps_cannot_be_deleted(client, app_server):
+    login(client, USER)
+    kept, free = add_photo(client, "a.jpg"), add_photo(client, "b.jpg")
+    source = client.post(f"/api/queue/items/{kept['id']}/ensure-source").json()["sourceImage"]
+    (cap,) = add_caps(client, {"sourceImageId": source["id"]})
+    client.put(f"/api/queue/items/{kept['id']}", json={"status": "processed", "savedCapIds": [cap["id"]]})
+
+    assert client.delete(f"/api/queue/items/{kept['id']}").status_code == 409
+    assert client.delete(f"/api/source-images/{source['id']}").status_code == 409
+    assert client.delete("/api/queue/items").json() == {"deletedCount": 1, "keptIds": [kept["id"]]}
+    assert client.get(free["url"]).status_code == 404
+
+
+# --- admin ----------------------------------------------------------------------------------------------------------
+
+
+def test_admin_routes(client):
+    login(client, USER)
+    (cap,) = add_caps(client, {"tags": ["seen"]})
+    for url in ("/api/admin/users", f"/api/admin/preview/state?email={USER}", f"/api/admin/media/caps/{cap['id']}"):
+        assert client.get(url).status_code == 403
+
+    login(client, ADMIN)
+    preview = client.get("/api/admin/preview/state", params={"email": USER}).json()
+    assert [c["tags"] for c in preview["caps"]] == [["seen"]]
+    assert client.get(preview["caps"][0]["imageUrl"]).content == WEBP
+
+
+# --- ZIP and backups ------------------------------------------------------------------------------------------------
+
+
+def test_zip_round_trip(client):
+    login(client, USER)
+    box = client.post("/api/boxes", json={"name": "Polska"}).json()
+    source = client.post(
+        "/api/source-images", files={"file": ("s.jpg", JPEG, "image/jpeg")}, data={"name": "s.jpg"}
+    ).json()
+    add_caps(client, {"tags": ["ipa"], "boxId": box["id"], "boxTab": "3", "sourceImageId": source["id"], "notes": "n"})
+    archive = client.get("/api/export-zip").content
+
+    def send(mode):
+        res = client.post(f"/api/import-zip?mode={mode}", files={"file": ("k.zip", archive, "application/zip")})
+        assert res.status_code == 200, res.text
+        return client.get("/api/state").json()
+
+    for mode, count in (("replace", 1), ("merge", 2)):
+        state = send(mode)
+        assert (len(state["caps"]), len(state["boxes"]), len(state["sourceImages"])) == (count, 1, count)
+        cap = state["caps"][-1]
+        assert (cap["tags"], cap["boxTab"], cap["notes"]) == (["ipa"], "3", "n")
+        assert cap["boxId"] == state["boxes"][0]["id"]
+        assert client.get(cap["imageUrl"]).content == WEBP
+        assert client.get(f"/api/media/sources/{cap['sourceImageId']}").content == JPEG
+
+
+def test_backup_holds_everything_and_old_ones_go(client, app_server, tmp_path):
+    login(client, USER)
+    add_caps(client, {"tags": ["saved"]})
+    start = datetime(2026, 1, 1, 3, 0)
+    made = [app_server.create_backup_zip(start + timedelta(days=n)) for n in range(7)]
+    assert sorted(app_server.BACKUP_DIR.iterdir()) == made[-5:]
+
+    with zipfile.ZipFile(made[-1]) as zf:
+        zf.extract("kapsle.db", tmp_path)
+        assert [zf.read(n) for n in zf.namelist() if n.startswith("media/")] == [WEBP]
+    with sqlite3.connect(tmp_path / "kapsle.db") as conn:
+        assert conn.execute("SELECT tags_json FROM caps").fetchall() == [('["saved"]',)]
+    conn.close()
