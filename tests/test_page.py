@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import base64
+import io
+import json
 import re
+import zipfile
 
 import fetch_libs
 import pytest
@@ -154,6 +157,28 @@ def test_after_the_login_ends_an_open_cap_is_not_saved_over_another(expired):
     wait_for_local_mode(page)
     page.evaluate("() => saveCapModalChanges()")
     assert page.evaluate(LOCAL) == UNTOUCHED
+
+
+@pytest.mark.parametrize("mime", ["text/html", "image/svg+xml"])
+def test_a_page_in_a_zip_does_not_run_when_its_picture_is_opened(new_page, mime):
+    script = "localStorage.setItem('ran', 'yes')"
+    svg = f'<svg xmlns="http://www.w3.org/2000/svg"><script>{script}</script></svg>'
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("source-images/a.jpg", svg if mime == "image/svg+xml" else f"<script>{script}</script>")
+        source = {"file": "source-images/a.jpg", "name": "a.jpg", "mimeType": mime}
+        zf.writestr("metadata.json", json.dumps({"caps": [], "sourceImages": [source]}))
+    page = new_page()
+    file = {"name": "k.zip", "mimeType": "application/zip", "buffer": archive.getvalue()}
+    with page.expect_event("dialog", lambda d: d.message.startswith("Zastąpiono katalog")):
+        page.set_input_files("#importZipInput", file)
+    with page.expect_download(timeout=5000) as download:
+        page.evaluate(
+            """async () => openBackedUpImageById(
+                (await (await initLocalDexieDatabase()).sourceImages.toCollection().primaryKeys())[0])"""
+        )
+    assert download.value.url.startswith("blob:")
+    assert page.evaluate("() => localStorage.getItem('ran')") is None
 
 
 def test_finding_caps_gives_its_memory_back(new_page, browser):

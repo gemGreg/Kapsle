@@ -3870,9 +3870,11 @@
 
   function openBlobInNewTab(blob, fallbackMime = 'image/jpeg') {
     if (!isBlobLike(blob)) return null;
-    const safeBlob = (blob.type && blob.type !== 'application/octet-stream')
-      ? blob
-      : new Blob([blob], { type: fallbackMime || 'image/jpeg' });
+    const type = (blob.type && blob.type !== 'application/octet-stream') ? blob.type : (fallbackMime || 'image/jpeg');
+    // Typ może pochodzić z cudzego archiwum ZIP, a HTML i SVG uruchomiłyby swój skrypt z dostępem do katalogu.
+    // Wszystko, co nie jest zwykłym obrazem, przeglądarka pobiera, zamiast otwierać.
+    const isPicture = /^image\/(?!svg)/i.test(type);
+    const safeBlob = new Blob([blob], { type: isPicture ? type : 'application/octet-stream' });
     const url = URL.createObjectURL(safeBlob);
     const win = window.open(url, '_blank', 'noopener,noreferrer');
     setTimeout(() => URL.revokeObjectURL(url), 60000);
