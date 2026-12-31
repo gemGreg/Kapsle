@@ -88,5 +88,5 @@ touch `data/` and do not use the net.
 - Light text on a dark cap may stay unread.
 - Caps clearly smaller than the others in the photo are left out.
 - The size of uploaded files is not limited.
-- The button "Zagraj w puzzle" (play a puzzle) opens `/puzzle/` at the same address. That is a separate game,
-  [gemGreg/Puzzle](https://github.com/gemGreg/Puzzle); the Kapsle server does not serve it.
+- The button "Zagraj w puzzle" (play a puzzle) opens a separate game at <https://gemgreg.github.io/Puzzle/>
+  ([gemGreg/Puzzle](https://github.com/gemGreg/Puzzle)); it is not served by the Kapsle server.

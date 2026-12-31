@@ -87,5 +87,5 @@ tymczasowych, nie ruszają `data/` i nie łączą się z siecią.
 - Jasny napis na ciemnym kapslu bywa nieodczytany.
 - Kapsle wyraźnie mniejsze od pozostałych na zdjęciu są pomijane.
 - Rozmiar wgrywanych plików nie jest ograniczony.
-- Przycisk „Zagraj w puzzle” otwiera `/puzzle/` pod tym samym adresem. To osobna gra,
-  [gemGreg/Puzzle](https://github.com/gemGreg/Puzzle); serwer Kapsli jej nie udostępnia.
+- Przycisk „Zagraj w puzzle” otwiera osobną grę pod adresem <https://gemgreg.github.io/Puzzle/>
+  ([gemGreg/Puzzle](https://github.com/gemGreg/Puzzle)); nie jest ona częścią serwera Kapsli.
