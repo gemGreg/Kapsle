@@ -266,6 +266,8 @@ def init_db() -> None:
                 adjusted_image_mime TEXT,
                 brightness INTEGER NOT NULL DEFAULT 0,
                 contrast INTEGER NOT NULL DEFAULT 0,
+                saturation INTEGER NOT NULL DEFAULT 0,
+                temperature INTEGER NOT NULL DEFAULT 0,
                 colors_json TEXT NOT NULL DEFAULT '[]',
                 tags_json TEXT NOT NULL DEFAULT '[]',
                 ocr_text TEXT NOT NULL DEFAULT '',
@@ -329,6 +331,10 @@ def init_db() -> None:
             conn.execute("ALTER TABLE caps ADD COLUMN brightness INTEGER NOT NULL DEFAULT 0")
         if "contrast" not in cap_cols:
             conn.execute("ALTER TABLE caps ADD COLUMN contrast INTEGER NOT NULL DEFAULT 0")
+        if "saturation" not in cap_cols:
+            conn.execute("ALTER TABLE caps ADD COLUMN saturation INTEGER NOT NULL DEFAULT 0")
+        if "temperature" not in cap_cols:
+            conn.execute("ALTER TABLE caps ADD COLUMN temperature INTEGER NOT NULL DEFAULT 0")
         conn.execute("UPDATE caps SET box_tab = '1' WHERE box_tab IS NULL OR TRIM(box_tab) = ''")
 
 
@@ -521,6 +527,8 @@ def _serialize_cap(row: sqlite3.Row, image_url_prefix: str = "/api/media/caps") 
     row_keys = row.keys()
     brightness = _clamp_adjustment(row["brightness"] if "brightness" in row_keys else 0)
     contrast = _clamp_adjustment(row["contrast"] if "contrast" in row_keys else 0)
+    saturation = _clamp_adjustment(row["saturation"] if "saturation" in row_keys else 0)
+    temperature = _clamp_adjustment(row["temperature"] if "temperature" in row_keys else 0)
     has_adjusted = bool("adjusted_image_path" in row_keys and row["adjusted_image_path"])
     updated_at = row["updated_at"]
     return {
@@ -535,6 +543,8 @@ def _serialize_cap(row: sqlite3.Row, image_url_prefix: str = "/api/media/caps") 
         "boxTab": _normalize_box_tab(row["box_tab"] if "box_tab" in row_keys else "1"),
         "brightness": brightness,
         "contrast": contrast,
+        "saturation": saturation,
+        "temperature": temperature,
         "hasAdjustedImage": has_adjusted,
         "createdAt": row["created_at"],
         "updatedAt": updated_at,
@@ -1995,27 +2005,32 @@ async def adjust_cap_image(
     cap_id: int,
     brightness: int = Form(0),
     contrast: int = Form(0),
+    saturation: int = Form(0),
+    temperature: int = Form(0),
     image: UploadFile | None = File(None),
     user: dict[str, Any] = Depends(require_user),
 ) -> dict[str, Any]:
     uid = user["id"]
     clamped_brightness = _clamp_adjustment(brightness)
     clamped_contrast = _clamp_adjustment(contrast)
+    clamped_saturation = _clamp_adjustment(saturation)
+    clamped_temperature = _clamp_adjustment(temperature)
     now = _now_ms()
 
     new_adjusted_path: str | None = None
     new_adjusted_mime: str | None = None
-    if clamped_brightness != 0 or clamped_contrast != 0:
+    saved_paths: list[str] = []
+    if clamped_brightness != 0 or clamped_contrast != 0 or clamped_saturation != 0 or clamped_temperature != 0:
         if image is None:
             raise HTTPException(status_code=400, detail="Brak przetworzonego pliku obrazu.")
         raw = await image.read()
         if not raw:
             raise HTTPException(status_code=400, detail="Przesłany plik obrazu jest pusty.")
-        new_adjusted_path, new_adjusted_mime = _save_media_bytes(
+        new_adjusted_path, new_adjusted_mime = _save_uploaded_image(
             uid,
             "caps_adjusted",
             raw,
-            image.content_type or "image/webp",
+            saved_paths,
         )
 
     old_adjusted_path: str | None = None
@@ -2028,12 +2043,15 @@ async def adjust_cap_image(
             conn.execute(
                 """
                 UPDATE caps
-                SET brightness = ?, contrast = ?, adjusted_image_path = ?, adjusted_image_mime = ?, updated_at = ?
+                SET brightness = ?, contrast = ?, saturation = ?, temperature = ?,
+                    adjusted_image_path = ?, adjusted_image_mime = ?, updated_at = ?
                 WHERE id = ? AND user_id = ?
                 """,
                 (
                     clamped_brightness,
                     clamped_contrast,
+                    clamped_saturation,
+                    clamped_temperature,
                     new_adjusted_path,
                     new_adjusted_mime,
                     now,
@@ -2073,7 +2091,8 @@ def reset_cap_adjustments(payload: BulkDeleteCapsPayload, user: dict[str, Any] =
         conn.execute(
             f"""
             UPDATE caps
-            SET brightness = 0, contrast = 0, adjusted_image_path = NULL, adjusted_image_mime = NULL, updated_at = ?
+            SET brightness = 0, contrast = 0, saturation = 0, temperature = 0,
+                adjusted_image_path = NULL, adjusted_image_mime = NULL, updated_at = ?
             WHERE user_id = ? AND id IN ({placeholders})
             """,
             (now, uid, *ids),
@@ -2288,6 +2307,8 @@ def export_zip(user: dict[str, Any] = Depends(require_user)) -> StreamingRespons
                     "boxTab": _normalize_box_tab(c["box_tab"] if "box_tab" in c.keys() else "1"),
                     "brightness": _clamp_adjustment(c["brightness"] if "brightness" in c.keys() else 0),
                     "contrast": _clamp_adjustment(c["contrast"] if "contrast" in c.keys() else 0),
+                    "saturation": _clamp_adjustment(c["saturation"] if "saturation" in c.keys() else 0),
+                    "temperature": _clamp_adjustment(c["temperature"] if "temperature" in c.keys() else 0),
                     "createdAt": c["created_at"],
                     "updatedAt": c["updated_at"],
                     "imageFile": image_file,
@@ -2429,9 +2450,9 @@ async def import_zip(
                 norm_adj_path = str(c_item["adjustedImageFile"]).replace("\\", "/").lstrip("/")
                 adj_member = zip_members.get(norm_adj_path) or zip_members.get(f"caps-adjusted/{norm_adj_path}")
                 if adj_member:
-                    raw_adj = zf.read(adj_member)
+                    raw_adj = _read_zip_member(zf, adj_member)
                     if raw_adj:
-                        adjusted_img_path, adjusted_img_mime = _save_media_bytes(uid, "caps_adjusted", raw_adj, "image/webp")
+                        adjusted_img_path, adjusted_img_mime = _save_media_bytes(uid, "caps_adjusted", raw_adj, saved)
 
             prepared_caps.append(
                 {
@@ -2441,6 +2462,8 @@ async def import_zip(
                     "adjusted_image_mime": adjusted_img_mime,
                     "brightness": _clamp_adjustment(c_item.get("brightness", 0)),
                     "contrast": _clamp_adjustment(c_item.get("contrast", 0)),
+                    "saturation": _clamp_adjustment(c_item.get("saturation", 0)),
+                    "temperature": _clamp_adjustment(c_item.get("temperature", 0)),
                     "colors_json": json.dumps(_normalize_str_list(raw_colors)),
                     "tags_json": json.dumps(_normalize_str_list(c_item.get("tags", []))),
                     "ocr_text": str(c_item.get("ocrText") or ""),
@@ -2493,10 +2516,10 @@ async def import_zip(
                 """
                 INSERT INTO caps (
                     user_id, image_path, image_mime, adjusted_image_path, adjusted_image_mime,
-                    brightness, contrast, colors_json, tags_json,
+                    brightness, contrast, saturation, temperature, colors_json, tags_json,
                     ocr_text, notes, source_image_path, source_image_id, box_id, box_tab,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     uid,
@@ -2506,6 +2529,8 @@ async def import_zip(
                     c["adjusted_image_mime"],
                     c["brightness"],
                     c["contrast"],
+                    c["saturation"],
+                    c["temperature"],
                     c["colors_json"],
                     c["tags_json"],
                     c["ocr_text"],

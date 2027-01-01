@@ -1383,12 +1383,28 @@
       border-color: var(--primary);
       box-shadow: 0 0 0 3px var(--focus-ring);
     }
-    .brightness-cap-item img {
+    .brightness-cap-img-wrap {
+      position: relative;
       width: 88px;
       height: 88px;
+      border-radius: 50%;
+      overflow: hidden;
+      flex-shrink: 0;
+      background: var(--cap-circle-bg, transparent);
+    }
+    .brightness-cap-item img {
+      width: 100%;
+      height: 100%;
       object-fit: contain;
       border-radius: 50%;
-      background: var(--cap-circle-bg, transparent);
+      display: block;
+    }
+    .brightness-temp-overlay {
+      position: absolute;
+      inset: 0;
+      border-radius: 50%;
+      pointer-events: none;
+      mix-blend-mode: soft-light;
     }
     .brightness-cap-label {
       font-size: 0.78rem;
@@ -1491,7 +1507,7 @@
         padding: 6px;
         gap: 4px;
       }
-      .brightness-cap-item img {
+      .brightness-cap-img-wrap {
         width: 64px;
         height: 64px;
       }
@@ -2027,6 +2043,22 @@
             <span id="contrastValueLabel" class="brightness-slider-value">0</span>
           </div>
           <input type="range" id="contrastSlider" min="-100" max="100" step="1" value="0" oninput="handleBrightnessSliderInput()" />
+        </div>
+
+        <div class="brightness-slider-group">
+          <div class="brightness-slider-label">
+            <label for="saturationSlider">Nasycenie</label>
+            <span id="saturationValueLabel" class="brightness-slider-value">0</span>
+          </div>
+          <input type="range" id="saturationSlider" min="-100" max="100" step="1" value="0" oninput="handleBrightnessSliderInput()" />
+        </div>
+
+        <div class="brightness-slider-group">
+          <div class="brightness-slider-label">
+            <label for="temperatureSlider">Temperatura</label>
+            <span id="temperatureValueLabel" class="brightness-slider-value">0</span>
+          </div>
+          <input type="range" id="temperatureSlider" min="-100" max="100" step="1" value="0" oninput="handleBrightnessSliderInput()" />
         </div>
 
         <button type="button" class="secondary" onclick="resetBrightnessSettingsInModal()" style="width:100%;">
@@ -6666,11 +6698,28 @@
     return n > 0 ? `+${n}` : String(n);
   }
 
-  function buildBrightnessContrastCssFilter(brightness, contrast) {
+  function buildBrightnessContrastCssFilter(brightness, contrast, saturation = 0) {
     const b = clampAdjustmentValue(brightness);
     const c = clampAdjustmentValue(contrast);
-    if (b === 0 && c === 0) return 'none';
-    return `brightness(${Math.max(0, 100 + b)}%) contrast(${Math.max(0, 100 + c)}%)`;
+    const s = clampAdjustmentValue(saturation);
+    if (b === 0 && c === 0 && s === 0) return 'none';
+    return `brightness(${Math.max(0, 100 + b)}%) contrast(${Math.max(0, 100 + c)}%) saturate(${Math.max(0, 100 + s)}%)`;
+  }
+
+  function getTemperatureOverlayColor(temperature) {
+    const t = clampAdjustmentValue(temperature);
+    if (t === 0) return 'transparent';
+    const alpha = Math.min(0.45, (Math.abs(t) / 100) * 0.45).toFixed(4);
+    return t > 0 ? `rgba(255, 145, 20, ${alpha})` : `rgba(30, 140, 255, ${alpha})`;
+  }
+
+  function formatAdjustmentBadgeText(item) {
+    const parts = [];
+    if (item.brightness !== 0) parts.push(`J:${formatAdjustmentSigned(item.brightness)}`);
+    if (item.contrast !== 0) parts.push(`K:${formatAdjustmentSigned(item.contrast)}`);
+    if (item.saturation !== 0) parts.push(`N:${formatAdjustmentSigned(item.saturation)}`);
+    if (item.temperature !== 0) parts.push(`T:${formatAdjustmentSigned(item.temperature)}`);
+    return parts.join(' ');
   }
 
   function getOriginalCapImageSrcForBrightness(cap, urlList) {
@@ -6738,18 +6787,24 @@
     const items = brightnessModalState.items;
     const bSlider = document.getElementById('brightnessSlider');
     const cSlider = document.getElementById('contrastSlider');
+    const sSlider = document.getElementById('saturationSlider');
+    const tSlider = document.getElementById('temperatureSlider');
     const bLabel = document.getElementById('brightnessValueLabel');
     const cLabel = document.getElementById('contrastValueLabel');
+    const sLabel = document.getElementById('saturationValueLabel');
+    const tLabel = document.getElementById('temperatureValueLabel');
     const infoEl = document.getElementById('brightnessActiveTargetInfo');
     if (!bSlider || !cSlider) return;
 
     let b = 0;
     let c = 0;
+    let s = 0;
+    let t = 0;
     if (brightnessModalState.applyToAll && items.length > 1) {
-      const allSameB = items.every(it => it.brightness === items[0].brightness);
-      const allSameC = items.every(it => it.contrast === items[0].contrast);
-      b = allSameB ? items[0].brightness : 0;
-      c = allSameC ? items[0].contrast : 0;
+      b = items.every(it => it.brightness === items[0].brightness) ? items[0].brightness : 0;
+      c = items.every(it => it.contrast === items[0].contrast) ? items[0].contrast : 0;
+      s = items.every(it => it.saturation === items[0].saturation) ? items[0].saturation : 0;
+      t = items.every(it => it.temperature === items[0].temperature) ? items[0].temperature : 0;
       if (infoEl) {
         infoEl.textContent = `Edytujesz wszystkie zaznaczone (${items.length})`;
       }
@@ -6758,6 +6813,8 @@
       if (active) {
         b = active.brightness;
         c = active.contrast;
+        s = active.saturation;
+        t = active.temperature;
         const label = active.cap.ocrText ? active.cap.ocrText : `#${active.cap.id}`;
         if (infoEl) {
           infoEl.textContent = `Edytujesz: ${label}`;
@@ -6767,8 +6824,12 @@
 
     bSlider.value = String(b);
     cSlider.value = String(c);
+    if (sSlider) sSlider.value = String(s);
+    if (tSlider) tSlider.value = String(t);
     if (bLabel) bLabel.textContent = formatAdjustmentSigned(b);
     if (cLabel) cLabel.textContent = formatAdjustmentSigned(c);
+    if (sLabel) sLabel.textContent = formatAdjustmentSigned(s);
+    if (tLabel) tLabel.textContent = formatAdjustmentSigned(t);
   }
 
   function renderBrightnessModalGrids() {
@@ -6787,7 +6848,9 @@
       const isFocused = item.cap.id === brightnessModalState.focusedCapId;
       return `
         <div class="brightness-cap-item ${isFocused ? 'focused' : ''}" data-brightness-orig-id="${item.cap.id}" onclick="focusBrightnessCap(${item.cap.id})" title="${escapeHtml(label)}">
-          ${item.origSrc ? `<img src="${escapeHtml(item.origSrc)}" alt="${escapeHtml(label)}" />` : ''}
+          <div class="brightness-cap-img-wrap">
+            ${item.origSrc ? `<img src="${escapeHtml(item.origSrc)}" alt="${escapeHtml(label)}" />` : ''}
+          </div>
           <div class="brightness-cap-label">${escapeHtml(label)}</div>
         </div>
       `;
@@ -6796,12 +6859,16 @@
     prevGrid.innerHTML = items.map(item => {
       const label = item.cap.ocrText ? item.cap.ocrText : `#${item.cap.id}`;
       const isFocused = item.cap.id === brightnessModalState.focusedCapId;
-      const filterCss = buildBrightnessContrastCssFilter(item.brightness, item.contrast);
-      const hasChange = item.brightness !== 0 || item.contrast !== 0;
-      const badgeText = `J:${formatAdjustmentSigned(item.brightness)} K:${formatAdjustmentSigned(item.contrast)}`;
+      const filterCss = buildBrightnessContrastCssFilter(item.brightness, item.contrast, item.saturation);
+      const tempColor = getTemperatureOverlayColor(item.temperature);
+      const hasChange = item.brightness !== 0 || item.contrast !== 0 || item.saturation !== 0 || item.temperature !== 0;
+      const badgeText = formatAdjustmentBadgeText(item);
       return `
         <div class="brightness-cap-item ${isFocused ? 'focused' : ''}" data-brightness-prev-id="${item.cap.id}" onclick="focusBrightnessCap(${item.cap.id})" title="${escapeHtml(label)}">
-          ${item.origSrc ? `<img src="${escapeHtml(item.origSrc)}" alt="${escapeHtml(label)}" style="filter:${filterCss};" />` : ''}
+          <div class="brightness-cap-img-wrap">
+            ${item.origSrc ? `<img src="${escapeHtml(item.origSrc)}" alt="${escapeHtml(label)}" style="filter:${filterCss};" />` : ''}
+            <div class="brightness-temp-overlay" style="background:${tempColor};"></div>
+          </div>
           <div class="brightness-cap-label">${escapeHtml(label)}</div>
           <span class="brightness-cap-badge" style="visibility:${hasChange ? 'visible' : 'hidden'};">${escapeHtml(badgeText)}</span>
         </div>
@@ -6815,13 +6882,17 @@
       if (!card) return;
       const img = card.querySelector('img');
       if (img) {
-        img.style.filter = buildBrightnessContrastCssFilter(item.brightness, item.contrast);
+        img.style.filter = buildBrightnessContrastCssFilter(item.brightness, item.contrast, item.saturation);
+      }
+      const overlay = card.querySelector('.brightness-temp-overlay');
+      if (overlay) {
+        overlay.style.background = getTemperatureOverlayColor(item.temperature);
       }
       const badge = card.querySelector('.brightness-cap-badge');
       if (badge) {
-        const hasChange = item.brightness !== 0 || item.contrast !== 0;
+        const hasChange = item.brightness !== 0 || item.contrast !== 0 || item.saturation !== 0 || item.temperature !== 0;
         badge.style.visibility = hasChange ? 'visible' : 'hidden';
-        badge.textContent = `J:${formatAdjustmentSigned(item.brightness)} K:${formatAdjustmentSigned(item.contrast)}`;
+        badge.textContent = formatAdjustmentBadgeText(item);
       }
     });
   }
@@ -6846,12 +6917,20 @@
   function handleBrightnessSliderInput() {
     const bSlider = document.getElementById('brightnessSlider');
     const cSlider = document.getElementById('contrastSlider');
+    const sSlider = document.getElementById('saturationSlider');
+    const tSlider = document.getElementById('temperatureSlider');
     const bLabel = document.getElementById('brightnessValueLabel');
     const cLabel = document.getElementById('contrastValueLabel');
+    const sLabel = document.getElementById('saturationValueLabel');
+    const tLabel = document.getElementById('temperatureValueLabel');
     const b = clampAdjustmentValue(bSlider ? bSlider.value : 0);
     const c = clampAdjustmentValue(cSlider ? cSlider.value : 0);
+    const s = clampAdjustmentValue(sSlider ? sSlider.value : 0);
+    const t = clampAdjustmentValue(tSlider ? tSlider.value : 0);
     if (bLabel) bLabel.textContent = formatAdjustmentSigned(b);
     if (cLabel) cLabel.textContent = formatAdjustmentSigned(c);
+    if (sLabel) sLabel.textContent = formatAdjustmentSigned(s);
+    if (tLabel) tLabel.textContent = formatAdjustmentSigned(t);
 
     let affected = [];
     if (brightnessModalState.applyToAll && brightnessModalState.items.length > 1) {
@@ -6864,6 +6943,8 @@
     affected.forEach(item => {
       item.brightness = b;
       item.contrast = c;
+      item.saturation = s;
+      item.temperature = t;
     });
     updateBrightnessPreviewNodes(affected);
   }
@@ -6879,6 +6960,8 @@
     affected.forEach(item => {
       item.brightness = 0;
       item.contrast = 0;
+      item.saturation = 0;
+      item.temperature = 0;
     });
     updateBrightnessPreviewNodes(affected);
     updateBrightnessSlidersFromState();
@@ -6897,7 +6980,7 @@
     });
   }
 
-  async function renderAdjustedCapBlob(origSrc, brightness, contrast) {
+  async function renderAdjustedCapBlob(origSrc, brightness, contrast, saturation = 0, temperature = 0) {
     const img = await loadImageForCanvas(origSrc);
     const width = img.naturalWidth || img.width;
     const height = img.naturalHeight || img.height;
@@ -6906,8 +6989,27 @@
     canvas.height = height;
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Brak kontekstu 2D canvas.');
-    ctx.filter = buildBrightnessContrastCssFilter(brightness, contrast);
+    ctx.filter = buildBrightnessContrastCssFilter(brightness, contrast, saturation);
     ctx.drawImage(img, 0, 0, width, height);
+
+    const tempVal = clampAdjustmentValue(temperature);
+    if (tempVal !== 0) {
+      const tempCanvas = document.createElement('canvas');
+      tempCanvas.width = width;
+      tempCanvas.height = height;
+      const tctx = tempCanvas.getContext('2d');
+      tctx.drawImage(canvas, 0, 0);
+      tctx.globalCompositeOperation = 'soft-light';
+      tctx.fillStyle = getTemperatureOverlayColor(tempVal);
+      tctx.fillRect(0, 0, width, height);
+      tctx.globalCompositeOperation = 'destination-in';
+      tctx.drawImage(img, 0, 0, width, height);
+
+      ctx.filter = 'none';
+      ctx.clearRect(0, 0, width, height);
+      ctx.drawImage(tempCanvas, 0, 0);
+    }
+
     const blob = await canvasToCompressedBlob(canvas, 0.92);
     if (!blob) throw new Error('Nie udało się wygenerować przetworzonego obrazu.');
     return blob;
@@ -6932,14 +7034,20 @@
     brightnessModalState.items = records.map(cap => {
       const b = clampAdjustmentValue(cap.brightness);
       const c = clampAdjustmentValue(cap.contrast);
+      const s = clampAdjustmentValue(cap.saturation);
+      const t = clampAdjustmentValue(cap.temperature);
       const origSrc = getOriginalCapImageSrcForBrightness(cap, brightnessModalState.objectUrls);
       return {
         cap,
         origSrc,
         initialBrightness: b,
         initialContrast: c,
+        initialSaturation: s,
+        initialTemperature: t,
         brightness: b,
         contrast: c,
+        saturation: s,
+        temperature: t,
       };
     });
     brightnessModalState.focusedCapId = brightnessModalState.items[0].cap.id;
@@ -6971,7 +7079,9 @@
     const changedItems = brightnessModalState.items.filter(item =>
       item.brightness !== item.initialBrightness ||
       item.contrast !== item.initialContrast ||
-      ((item.brightness === 0 && item.contrast === 0) && item.cap.hasAdjustedImage)
+      item.saturation !== item.initialSaturation ||
+      item.temperature !== item.initialTemperature ||
+      ((item.brightness === 0 && item.contrast === 0 && item.saturation === 0 && item.temperature === 0) && item.cap.hasAdjustedImage)
     );
 
     if (changedItems.length === 0) {
@@ -6989,7 +7099,7 @@
         const toAdjust = [];
 
         changedItems.forEach(item => {
-          if (item.brightness === 0 && item.contrast === 0) {
+          if (item.brightness === 0 && item.contrast === 0 && item.saturation === 0 && item.temperature === 0) {
             toResetIds.push(item.cap.id);
           } else {
             toAdjust.push(item);
@@ -7007,11 +7117,19 @@
         }
 
         for (const item of toAdjust) {
-          const adjustedBlob = await renderAdjustedCapBlob(item.origSrc, item.brightness, item.contrast);
+          const adjustedBlob = await renderAdjustedCapBlob(
+            item.origSrc,
+            item.brightness,
+            item.contrast,
+            item.saturation,
+            item.temperature
+          );
           const ext = getImageExtensionFromBlob(adjustedBlob);
           const form = new FormData();
           form.append('brightness', String(item.brightness));
           form.append('contrast', String(item.contrast));
+          form.append('saturation', String(item.saturation));
+          form.append('temperature', String(item.temperature));
           form.append('image', adjustedBlob, `cap-adjusted.${ext}`);
           const res = await serverApiFetch(`/api/caps/${item.cap.id}/adjust-image`, {
             method: 'POST',
@@ -7027,14 +7145,24 @@
           if (!isBlobLike(cap.originalImageBlob) && isBlobLike(cap.imageBlob)) {
             cap.originalImageBlob = cap.imageBlob;
           }
-          if (item.brightness === 0 && item.contrast === 0) {
+          if (item.brightness === 0 && item.contrast === 0 && item.saturation === 0 && item.temperature === 0) {
             delete cap.adjustedImageBlob;
             cap.brightness = 0;
             cap.contrast = 0;
+            cap.saturation = 0;
+            cap.temperature = 0;
           } else {
-            cap.adjustedImageBlob = await renderAdjustedCapBlob(item.origSrc, item.brightness, item.contrast);
+            cap.adjustedImageBlob = await renderAdjustedCapBlob(
+              item.origSrc,
+              item.brightness,
+              item.contrast,
+              item.saturation,
+              item.temperature
+            );
             cap.brightness = item.brightness;
             cap.contrast = item.contrast;
+            cap.saturation = item.saturation;
+            cap.temperature = item.temperature;
           }
           cap.updatedAt = now;
           await activeDb.caps.put(cap);
