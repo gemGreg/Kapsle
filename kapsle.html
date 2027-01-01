@@ -1314,6 +1314,7 @@
     /* Modal dostosowania jasności i kontrastu */
     .brightness-modal-dialog {
       width: min(1220px, 96vw);
+      height: min(760px, 90vh);
       max-height: 92vh;
     }
     .brightness-workspace {
@@ -1390,11 +1391,15 @@
     }
     .brightness-cap-badge {
       font-size: 0.7rem;
+      line-height: 14px;
+      min-height: 18px;
       padding: 2px 6px;
       border-radius: 999px;
       background: var(--primary);
       color: #fff;
       font-weight: 600;
+      white-space: nowrap;
+      display: inline-block;
     }
     .brightness-controls-pane {
       display: flex;
@@ -6758,7 +6763,7 @@
         <div class="brightness-cap-item ${isFocused ? 'focused' : ''}" data-brightness-prev-id="${item.cap.id}" onclick="focusBrightnessCap(${item.cap.id})" title="${escapeHtml(label)}">
           ${item.origSrc ? `<img src="${escapeHtml(item.origSrc)}" alt="${escapeHtml(label)}" style="filter:${filterCss};" />` : ''}
           <div class="brightness-cap-label">${escapeHtml(label)}</div>
-          <span class="brightness-cap-badge" style="display:${hasChange ? 'inline-block' : 'none'};">${escapeHtml(badgeText)}</span>
+          <span class="brightness-cap-badge" style="visibility:${hasChange ? 'visible' : 'hidden'};">${escapeHtml(badgeText)}</span>
         </div>
       `;
     }).join('');
@@ -6775,7 +6780,7 @@
       const badge = card.querySelector('.brightness-cap-badge');
       if (badge) {
         const hasChange = item.brightness !== 0 || item.contrast !== 0;
-        badge.style.display = hasChange ? 'inline-block' : 'none';
+        badge.style.visibility = hasChange ? 'visible' : 'hidden';
         badge.textContent = `J:${formatAdjustmentSigned(item.brightness)} K:${formatAdjustmentSigned(item.contrast)}`;
       }
     });
