@@ -1312,27 +1312,35 @@
       resize: vertical;
     }
     /* Modal dostosowania jasności i kontrastu */
-    .brightness-modal-dialog {
-      width: min(1220px, 96vw);
-      height: min(760px, 90vh);
+    #brightnessModal {
+      overscroll-behavior: contain;
+    }
+    .modal-dialog.brightness-modal-dialog {
+      width: min(1600px, 97vw);
+      max-width: 97vw;
+      height: min(840px, 92vh);
       max-height: 92vh;
+      overscroll-behavior: contain;
     }
     .brightness-workspace {
       display: grid;
-      grid-template-columns: 1fr 270px 1fr;
+      grid-template-columns: minmax(0, 1fr) 250px minmax(0, 1fr);
       gap: 16px;
       flex: 1 1 auto;
       min-height: 0;
       overflow: hidden;
+      overscroll-behavior: contain;
     }
     .brightness-pane {
       display: flex;
       flex-direction: column;
       min-height: 0;
+      min-width: 0;
       border: 1px solid var(--border-medium);
       border-radius: 10px;
       background: var(--surface-alt);
       overflow: hidden;
+      overscroll-behavior: contain;
     }
     .brightness-pane-header {
       padding: 10px 14px;
@@ -1343,14 +1351,16 @@
       display: flex;
       justify-content: space-between;
       align-items: center;
+      flex-shrink: 0;
     }
     .brightness-caps-grid {
       flex: 1 1 auto;
       overflow-y: auto;
+      overscroll-behavior: contain;
       padding: 12px;
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
-      gap: 12px;
+      grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+      gap: 10px;
       align-content: start;
     }
     .brightness-cap-item {
@@ -1374,8 +1384,8 @@
       box-shadow: 0 0 0 3px var(--focus-ring);
     }
     .brightness-cap-item img {
-      width: 96px;
-      height: 96px;
+      width: 88px;
+      height: 88px;
       object-fit: contain;
       border-radius: 50%;
       background: var(--cap-circle-bg, transparent);
@@ -1404,12 +1414,13 @@
     .brightness-controls-pane {
       display: flex;
       flex-direction: column;
-      gap: 14px;
-      padding: 16px;
+      gap: 12px;
+      padding: 14px;
       border: 1px solid var(--border-medium);
       border-radius: 10px;
       background: var(--surface-alt);
       overflow-y: auto;
+      overscroll-behavior: contain;
     }
     .brightness-slider-group {
       display: flex;
@@ -1455,12 +1466,38 @@
       font-weight: 600;
     }
     @media (max-width: 900px) {
+      .modal-dialog.brightness-modal-dialog {
+        width: 98vw;
+        max-width: 98vw;
+        height: 94vh;
+        max-height: 94vh;
+        padding: 12px;
+      }
       .brightness-workspace {
         grid-template-columns: 1fr;
-        overflow-y: auto;
+        grid-template-rows: minmax(130px, 1fr) auto minmax(130px, 1fr);
+        gap: 10px;
       }
-      .brightness-pane {
-        min-height: 200px;
+      .brightness-pane-header {
+        padding: 7px 10px;
+        font-size: 0.88rem;
+      }
+      .brightness-caps-grid {
+        grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
+        gap: 8px;
+        padding: 8px;
+      }
+      .brightness-cap-item {
+        padding: 6px;
+        gap: 4px;
+      }
+      .brightness-cap-item img {
+        width: 64px;
+        height: 64px;
+      }
+      .brightness-controls-pane {
+        padding: 10px 12px;
+        gap: 8px;
       }
     }
 
@@ -6616,6 +6653,7 @@
     applyToAll: true,
     objectUrls: [],
     syncingScroll: false,
+    prevBodyOverflow: '',
   };
 
   function clampAdjustmentValue(val) {
@@ -6671,6 +6709,8 @@
   function closeBrightnessModal() {
     const modal = document.getElementById('brightnessModal');
     if (modal) modal.classList.remove('open');
+    document.body.style.overflow = brightnessModalState.prevBodyOverflow || '';
+    brightnessModalState.prevBodyOverflow = '';
     revokeBrightnessModalObjectUrls();
     brightnessModalState.items = [];
     brightnessModalState.focusedCapId = null;
@@ -6917,6 +6957,8 @@
 
     renderBrightnessModalGrids();
     updateBrightnessSlidersFromState();
+    brightnessModalState.prevBodyOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     document.getElementById('brightnessModal').classList.add('open');
   }
 
