@@ -262,6 +262,10 @@ def init_db() -> None:
                 user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                 image_path TEXT,
                 image_mime TEXT,
+                adjusted_image_path TEXT,
+                adjusted_image_mime TEXT,
+                brightness INTEGER NOT NULL DEFAULT 0,
+                contrast INTEGER NOT NULL DEFAULT 0,
                 colors_json TEXT NOT NULL DEFAULT '[]',
                 tags_json TEXT NOT NULL DEFAULT '[]',
                 ocr_text TEXT NOT NULL DEFAULT '',
@@ -317,6 +321,14 @@ def init_db() -> None:
         }
         if "box_tab" not in cap_cols:
             conn.execute("ALTER TABLE caps ADD COLUMN box_tab TEXT NOT NULL DEFAULT '1'")
+        if "adjusted_image_path" not in cap_cols:
+            conn.execute("ALTER TABLE caps ADD COLUMN adjusted_image_path TEXT")
+        if "adjusted_image_mime" not in cap_cols:
+            conn.execute("ALTER TABLE caps ADD COLUMN adjusted_image_mime TEXT")
+        if "brightness" not in cap_cols:
+            conn.execute("ALTER TABLE caps ADD COLUMN brightness INTEGER NOT NULL DEFAULT 0")
+        if "contrast" not in cap_cols:
+            conn.execute("ALTER TABLE caps ADD COLUMN contrast INTEGER NOT NULL DEFAULT 0")
         conn.execute("UPDATE caps SET box_tab = '1' WHERE box_tab IS NULL OR TRIM(box_tab) = ''")
 
 
@@ -497,8 +509,20 @@ def _normalize_box_tab(raw: Any) -> str:
     return clean if clean else "1"
 
 
+def _clamp_adjustment(value: int | float | None) -> int:
+    try:
+        numeric = int(round(float(value or 0)))
+    except (TypeError, ValueError):
+        return 0
+    return max(-100, min(100, numeric))
+
+
 def _serialize_cap(row: sqlite3.Row, image_url_prefix: str = "/api/media/caps") -> dict[str, Any]:
     row_keys = row.keys()
+    brightness = _clamp_adjustment(row["brightness"] if "brightness" in row_keys else 0)
+    contrast = _clamp_adjustment(row["contrast"] if "contrast" in row_keys else 0)
+    has_adjusted = bool("adjusted_image_path" in row_keys and row["adjusted_image_path"])
+    updated_at = row["updated_at"]
     return {
         "id": row["id"],
         "colors": json.loads(row["colors_json"] or "[]"),
@@ -509,9 +533,13 @@ def _serialize_cap(row: sqlite3.Row, image_url_prefix: str = "/api/media/caps") 
         "sourceImageId": row["source_image_id"],
         "boxId": row["box_id"],
         "boxTab": _normalize_box_tab(row["box_tab"] if "box_tab" in row_keys else "1"),
+        "brightness": brightness,
+        "contrast": contrast,
+        "hasAdjustedImage": has_adjusted,
         "createdAt": row["created_at"],
-        "updatedAt": row["updated_at"],
-        "imageUrl": f"{image_url_prefix}/{row['id']}" if row["image_path"] else None,
+        "updatedAt": updated_at,
+        "imageUrl": f"{image_url_prefix}/{row['id']}?v={updated_at}" if row["image_path"] else None,
+        "originalImageUrl": f"{image_url_prefix}/{row['id']}?original=1" if row["image_path"] else None,
     }
 
 
@@ -1070,7 +1098,21 @@ def _media_file_response(
     return FileResponse(abs_path, media_type=media_type, headers=headers)
 
 
-def _cap_image_file_response(row: sqlite3.Row | None) -> FileResponse:
+def _cap_image_file_response(row: sqlite3.Row | None, original: bool = False) -> FileResponse:
+    if row and not original:
+        row_keys = row.keys()
+        adjusted_path = row["adjusted_image_path"] if "adjusted_image_path" in row_keys else None
+        if adjusted_path:
+            abs_adjusted = _safe_media_path(adjusted_path)
+            if abs_adjusted and abs_adjusted.is_file():
+                adjusted_mime = row["adjusted_image_mime"] if "adjusted_image_mime" in row_keys else None
+                return _media_file_response(
+                    adjusted_path,
+                    adjusted_mime,
+                    "image/webp",
+                    "Nie znaleziono obrazu kapsla.",
+                    "Plik obrazu kapsla nie istnieje.",
+                )
     return _media_file_response(
         row["image_path"] if row else None,
         row["image_mime"] if row else None,
@@ -1191,13 +1233,17 @@ def get_admin_preview_state(
 
 
 @app.get("/api/admin/media/caps/{cap_id}")
-def get_admin_cap_image(cap_id: int, admin: dict[str, Any] = Depends(require_admin)) -> FileResponse:
+def get_admin_cap_image(
+    cap_id: int,
+    original: bool = Query(False),
+    admin: dict[str, Any] = Depends(require_admin),
+) -> FileResponse:
     with get_db() as conn:
         row = conn.execute(
-            "SELECT image_path, image_mime FROM caps WHERE id = ?",
+            "SELECT image_path, image_mime, adjusted_image_path, adjusted_image_mime FROM caps WHERE id = ?",
             (cap_id,),
         ).fetchone()
-    return _cap_image_file_response(row)
+    return _cap_image_file_response(row, original=original)
 
 
 @app.get("/api/admin/media/queue/{item_id}/thumb")
@@ -1243,13 +1289,17 @@ def get_admin_queue_image(item_id: int, admin: dict[str, Any] = Depends(require_
 
 
 @app.get("/api/media/caps/{cap_id}")
-def get_cap_image(cap_id: int, user: dict[str, Any] = Depends(require_user)) -> FileResponse:
+def get_cap_image(
+    cap_id: int,
+    original: bool = Query(False),
+    user: dict[str, Any] = Depends(require_user),
+) -> FileResponse:
     with get_db() as conn:
         row = conn.execute(
-            "SELECT image_path, image_mime FROM caps WHERE id = ? AND user_id = ?",
+            "SELECT image_path, image_mime, adjusted_image_path, adjusted_image_mime FROM caps WHERE id = ? AND user_id = ?",
             (cap_id, user["id"]),
         ).fetchone()
-    return _cap_image_file_response(row)
+    return _cap_image_file_response(row, original=original)
 
 
 @app.get("/api/media/sources/{source_id}")
@@ -1940,6 +1990,106 @@ def bulk_put_caps(payload: BulkPutCapsPayload, user: dict[str, Any] = Depends(re
     return {"caps": updated_caps}
 
 
+@app.post("/api/caps/{cap_id}/adjust-image")
+async def adjust_cap_image(
+    cap_id: int,
+    brightness: int = Form(0),
+    contrast: int = Form(0),
+    image: UploadFile | None = File(None),
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    uid = user["id"]
+    clamped_brightness = _clamp_adjustment(brightness)
+    clamped_contrast = _clamp_adjustment(contrast)
+    now = _now_ms()
+
+    new_adjusted_path: str | None = None
+    new_adjusted_mime: str | None = None
+    if clamped_brightness != 0 or clamped_contrast != 0:
+        if image is None:
+            raise HTTPException(status_code=400, detail="Brak przetworzonego pliku obrazu.")
+        raw = await image.read()
+        if not raw:
+            raise HTTPException(status_code=400, detail="Przesłany plik obrazu jest pusty.")
+        new_adjusted_path, new_adjusted_mime = _save_media_bytes(
+            uid,
+            "caps_adjusted",
+            raw,
+            image.content_type or "image/webp",
+        )
+
+    old_adjusted_path: str | None = None
+    try:
+        with _db_lock, get_db() as conn:
+            row = conn.execute("SELECT * FROM caps WHERE id = ? AND user_id = ?", (cap_id, uid)).fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Nie znaleziono kapsla.")
+            old_adjusted_path = row["adjusted_image_path"]
+            conn.execute(
+                """
+                UPDATE caps
+                SET brightness = ?, contrast = ?, adjusted_image_path = ?, adjusted_image_mime = ?, updated_at = ?
+                WHERE id = ? AND user_id = ?
+                """,
+                (
+                    clamped_brightness,
+                    clamped_contrast,
+                    new_adjusted_path,
+                    new_adjusted_mime,
+                    now,
+                    cap_id,
+                    uid,
+                ),
+            )
+            updated = conn.execute("SELECT * FROM caps WHERE id = ?", (cap_id,)).fetchone()
+    except Exception:
+        if new_adjusted_path:
+            _delete_media_file(new_adjusted_path)
+        raise
+
+    if old_adjusted_path and old_adjusted_path != new_adjusted_path:
+        _delete_media_file(old_adjusted_path)
+
+    return _serialize_cap(updated)
+
+
+@app.post("/api/caps/reset-adjustments")
+def reset_cap_adjustments(payload: BulkDeleteCapsPayload, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+    uid = user["id"]
+    ids = [int(i) for i in payload.ids]
+    if not ids:
+        return {"caps": []}
+
+    now = _now_ms()
+    paths_to_delete: list[str] = []
+    updated_caps: list[dict[str, Any]] = []
+    with _db_lock, get_db() as conn:
+        placeholders = ",".join("?" for _ in ids)
+        rows = conn.execute(
+            f"SELECT id, adjusted_image_path FROM caps WHERE user_id = ? AND id IN ({placeholders})",
+            (uid, *ids),
+        ).fetchall()
+        paths_to_delete = [r["adjusted_image_path"] for r in rows if r["adjusted_image_path"]]
+        conn.execute(
+            f"""
+            UPDATE caps
+            SET brightness = 0, contrast = 0, adjusted_image_path = NULL, adjusted_image_mime = NULL, updated_at = ?
+            WHERE user_id = ? AND id IN ({placeholders})
+            """,
+            (now, uid, *ids),
+        )
+        updated_rows = conn.execute(
+            f"SELECT * FROM caps WHERE user_id = ? AND id IN ({placeholders})",
+            (uid, *ids),
+        ).fetchall()
+        updated_caps = [_serialize_cap(r) for r in updated_rows]
+
+    for rel_path in paths_to_delete:
+        _delete_media_file(rel_path)
+
+    return {"caps": updated_caps}
+
+
 @app.post("/api/caps/bulk-delete")
 def bulk_delete_caps(payload: BulkDeleteCapsPayload, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
     uid = user["id"]
@@ -1951,10 +2101,14 @@ def bulk_delete_caps(payload: BulkDeleteCapsPayload, user: dict[str, Any] = Depe
     with _db_lock, get_db() as conn:
         placeholders = ",".join("?" for _ in ids)
         rows = conn.execute(
-            f"SELECT id, image_path FROM caps WHERE user_id = ? AND id IN ({placeholders})",
+            f"SELECT id, image_path, adjusted_image_path FROM caps WHERE user_id = ? AND id IN ({placeholders})",
             (uid, *ids),
         ).fetchall()
-        paths_to_delete = [r["image_path"] for r in rows if r["image_path"]]
+        for r in rows:
+            if r["image_path"]:
+                paths_to_delete.append(r["image_path"])
+            if r["adjusted_image_path"]:
+                paths_to_delete.append(r["adjusted_image_path"])
         conn.execute(
             f"DELETE FROM caps WHERE user_id = ? AND id IN ({placeholders})",
             (uid, *ids),
@@ -2039,11 +2193,12 @@ def _decode_data_url(data_url: str) -> tuple[bytes, str] | None:
 
 
 def _clear_user_collection(conn: sqlite3.Connection, user_id: int) -> list[str]:
-    cap_paths = [
-        r["image_path"]
-        for r in conn.execute("SELECT image_path FROM caps WHERE user_id = ?", (user_id,)).fetchall()
-        if r["image_path"]
-    ]
+    cap_paths: list[str] = []
+    for r in conn.execute("SELECT image_path, adjusted_image_path FROM caps WHERE user_id = ?", (user_id,)).fetchall():
+        if r["image_path"]:
+            cap_paths.append(r["image_path"])
+        if r["adjusted_image_path"]:
+            cap_paths.append(r["adjusted_image_path"])
     src_paths = [
         r["file_path"]
         for r in conn.execute("SELECT file_path FROM source_images WHERE user_id = ?", (user_id,)).fetchall()
@@ -2111,6 +2266,16 @@ def export_zip(user: dict[str, Any] = Depends(require_user)) -> StreamingRespons
                     image_file = f"caps/cap-{idx:04d}.{ext}"
                     zf.writestr(image_file, raw)
 
+            adjusted_image_file = None
+            if c["adjusted_image_path"]:
+                abs_adj = _safe_media_path(c["adjusted_image_path"])
+                if abs_adj and abs_adj.is_file():
+                    raw_adj = abs_adj.read_bytes()
+                    mime_adj = _detect_image_mime(raw_adj, fallback_mime=c["adjusted_image_mime"] or "image/webp")
+                    ext_adj = _ext_from_mime(mime_adj).lstrip(".")
+                    adjusted_image_file = f"caps-adjusted/cap-{idx:04d}.{ext_adj}"
+                    zf.writestr(adjusted_image_file, raw_adj)
+
             caps_meta.append(
                 {
                     "colors": json.loads(c["colors_json"] or "[]"),
@@ -2121,9 +2286,12 @@ def export_zip(user: dict[str, Any] = Depends(require_user)) -> StreamingRespons
                     "sourceImageFile": source_id_to_zip.get(int(c["source_image_id"])) if c["source_image_id"] is not None else None,
                     "boxId": int(c["box_id"]) if c["box_id"] is not None and int(c["box_id"]) in valid_box_ids else None,
                     "boxTab": _normalize_box_tab(c["box_tab"] if "box_tab" in c.keys() else "1"),
+                    "brightness": _clamp_adjustment(c["brightness"] if "brightness" in c.keys() else 0),
+                    "contrast": _clamp_adjustment(c["contrast"] if "contrast" in c.keys() else 0),
                     "createdAt": c["created_at"],
                     "updatedAt": c["updated_at"],
                     "imageFile": image_file,
+                    "adjustedImageFile": adjusted_image_file,
                 }
             )
 
@@ -2255,10 +2423,24 @@ async def import_zip(
             raw_colors = c_item.get("colors") if isinstance(c_item.get("colors"), list) else c_item.get("color", [])
             created_ms = _int_or_400(c_item.get("createdAt") or now, "createdAt")
 
+            adjusted_img_path = None
+            adjusted_img_mime = None
+            if c_item.get("adjustedImageFile"):
+                norm_adj_path = str(c_item["adjustedImageFile"]).replace("\\", "/").lstrip("/")
+                adj_member = zip_members.get(norm_adj_path) or zip_members.get(f"caps-adjusted/{norm_adj_path}")
+                if adj_member:
+                    raw_adj = zf.read(adj_member)
+                    if raw_adj:
+                        adjusted_img_path, adjusted_img_mime = _save_media_bytes(uid, "caps_adjusted", raw_adj, "image/webp")
+
             prepared_caps.append(
                 {
                     "image_path": img_path,
                     "image_mime": img_mime,
+                    "adjusted_image_path": adjusted_img_path,
+                    "adjusted_image_mime": adjusted_img_mime,
+                    "brightness": _clamp_adjustment(c_item.get("brightness", 0)),
+                    "contrast": _clamp_adjustment(c_item.get("contrast", 0)),
                     "colors_json": json.dumps(_normalize_str_list(raw_colors)),
                     "tags_json": json.dumps(_normalize_str_list(c_item.get("tags", []))),
                     "ocr_text": str(c_item.get("ocrText") or ""),
@@ -2310,15 +2492,20 @@ async def import_zip(
             conn.execute(
                 """
                 INSERT INTO caps (
-                    user_id, image_path, image_mime, colors_json, tags_json,
+                    user_id, image_path, image_mime, adjusted_image_path, adjusted_image_mime,
+                    brightness, contrast, colors_json, tags_json,
                     ocr_text, notes, source_image_path, source_image_id, box_id, box_tab,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     uid,
                     c["image_path"],
                     c["image_mime"],
+                    c["adjusted_image_path"],
+                    c["adjusted_image_mime"],
+                    c["brightness"],
+                    c["contrast"],
                     c["colors_json"],
                     c["tags_json"],
                     c["ocr_text"],
